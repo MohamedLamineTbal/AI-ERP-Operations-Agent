@@ -19,6 +19,7 @@ from models import (
     Product,
     PurchaseOrder,
 )
+from tools.action_tools import is_low_stock
 
 
 CUSTOMERS = [
@@ -272,7 +273,7 @@ def seed_database() -> None:
         low_stock_products = [
             product
             for product in products
-            if product.stock_quantity <= product.reorder_threshold
+            if is_low_stock(product.stock_quantity, product.reorder_threshold)
         ]
         purchase_orders = [
             PurchaseOrder(

@@ -5,6 +5,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import uuid4
 
+import pytest
 from langchain_core.messages import AIMessage
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -286,11 +287,11 @@ def test_restock_batch_rejection_creates_no_purchase_orders() -> None:
     assert completed["approval_status"] == "rejected"
 
 
-def _low_product_needing(open_draft: int = 0) -> int:
-    """A product with stock 2 and threshold 10, so 18 short of its target."""
+def _low_product_needing(open_draft: int = 0, stock: int = 2) -> int:
+    """A product with threshold 10, so 20 - stock short of its target."""
     with Session(admin_engine) as session, session.begin():
         product = session.scalar(select(Product).order_by(Product.id))
-        product.stock_quantity, product.reorder_threshold = 2, 10
+        product.stock_quantity, product.reorder_threshold = stock, 10
         product_id = product.id
     _close_open_purchase_orders([product_id])
     if open_draft:
@@ -340,6 +341,18 @@ def test_restock_orders_only_what_open_purchase_orders_do_not_cover() -> None:
     assert [a["arguments"] for a in approval["actions"]] == [
         {"product_id": product_id, "quantity": 13}
     ]
+
+
+@pytest.mark.parametrize("stock, expected", [(10, [10]), (11, [])])
+def test_a_product_exactly_at_its_threshold_is_restocked(stock: int, expected: list[int]) -> None:
+    product_id = _low_product_needing(stock=stock)
+
+    _, _, state = _restock_proposals(
+        f"SELECT id AS product_id FROM products WHERE id = {product_id}"
+    )
+
+    approval = get_interrupt_payload(state)
+    assert [a["arguments"]["quantity"] for a in (approval or {"actions": []})["actions"]] == expected
 
 
 def test_restock_proposes_one_order_per_product_even_for_repeated_rows() -> None:
