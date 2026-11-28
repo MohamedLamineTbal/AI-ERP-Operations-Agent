@@ -346,7 +346,8 @@
         out.appendChild(el("p", null, result.text));
         if (result.detail) out.appendChild(result.detail);
       } else if (approved) {
-        out.appendChild(el("p", "fail", "Not applied. Nothing was changed."));
+        out.appendChild(el("p", "fail", res.reason ? `Not applied: ${res.reason}` : "Not applied. Nothing was changed."));
+        out.appendChild(reviseForm(item.question));
       } else {
         out.appendChild(el("p", null, "Rejected. Nothing was changed."));
         out.appendChild(reviseForm(item.question));

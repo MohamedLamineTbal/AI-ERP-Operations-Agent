@@ -241,7 +241,8 @@ def test_approved_batch_rolls_back_all_actions_if_one_fails() -> None:
         with Session(engine) as session:
             after_ids = set(session.scalars(select(PurchaseOrder.id)))
         assert after_ids == before_ids
-        assert "Action execution failed" in result["answer"]
+        assert result["refusal_reason"] == "Product 2000000000 does not exist."
+        assert "Action refused" in result["answer"]
     finally:
         with Session(admin_engine) as session, session.begin():
             for purchase_order in session.scalars(

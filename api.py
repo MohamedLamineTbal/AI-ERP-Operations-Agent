@@ -51,6 +51,7 @@ STEP_LABELS = {
     "validate_action": "Checking the change and its cost",
 }
 QUERY_FAILED = "I couldn't answer that."
+CHANGE_FAILED = "Something went wrong while applying the change, so nothing was changed."
 ACTION_FAILED = "I couldn't prepare that change."
 
 
@@ -316,29 +317,46 @@ def create_app(
     def decide(approval_id: str, decision: Decision) -> dict[str, Any]:
         # Deleting the row is the claim: only one request, in any worker, gets it.
         with Session(engine) as session, session.begin():
-            created_at = session.scalar(
+            claimed = session.execute(
                 delete(PendingApproval)
                 .where(PendingApproval.id == approval_id)
-                .returning(PendingApproval.created_at)
-            )
-        if created_at is None:
+                .returning(
+                    PendingApproval.question,
+                    PendingApproval.payload,
+                    PendingApproval.created_at,
+                )
+            ).one_or_none()
+        if claimed is None:
             raise HTTPException(404, "No change with that id is waiting for approval.")
         application = agent()
-        if _expired(created_at):
+        if _expired(claimed.created_at):
             forget(application, approval_id)
             raise HTTPException(410, "This change expired. Ask again for an up-to-date one.")
-        values = resume_erp_graph(
-            application, create_thread_config(approval_id), decision.approved
-        )
+        try:
+            values = resume_erp_graph(
+                application, create_thread_config(approval_id), decision.approved
+            )
+        except Exception:
+            # The thread is still paused at its interrupt, so the slip can wait again.
+            logger.exception("Approval %s could not be resumed", approval_id)
+            with Session(engine) as session, session.begin():
+                session.add(PendingApproval(id=approval_id, **claimed._asdict()))
+            raise HTTPException(
+                503, "Couldn't apply the change right now. It's still waiting; try again."
+            )
         forget(application, approval_id)
-        applied = values.get("approval_status") == "approved" and not values.get("error")
+        approved = values.get("approval_status") == "approved"
+        applied = approved and not values.get("error")
         if values.get("error"):
             logger.warning("Change not applied: %s", values["error"])
-        return {
+        outcome = {
             "status": values.get("approval_status"),
             "applied": applied,
             "results": (values.get("action_results") or []) if applied else [],
         }
+        if approved and not applied:
+            outcome["reason"] = values.get("refusal_reason") or CHANGE_FAILED
+        return outcome
 
     app.include_router(api)
     app.mount("/", StaticFiles(directory=BASE_DIR / "web", html=True), name="web")
