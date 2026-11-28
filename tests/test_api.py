@@ -248,3 +248,15 @@ def test_requests_for_another_host_are_refused() -> None:
 def test_the_app_will_not_start_without_an_access_key() -> None:
     with pytest.raises(RuntimeError, match="ERP_ACCESS_KEY"):
         create_app(build_erp_graph(QueryNodes()), access_key="")
+
+
+@pytest.mark.parametrize("stock, low", [(9, True), (10, True), (11, False)])
+def test_records_mark_products_at_their_threshold_as_low(stock: int, low: bool) -> None:
+    product_id = _first_product().id
+    with Session(admin_engine) as session, session.begin():
+        product = session.get(Product, product_id)
+        product.stock_quantity, product.reorder_threshold = stock, 10
+
+    products = _client(QueryNodes()).get("/api/records").json()["products"]
+
+    assert next(p for p in products if p["id"] == product_id)["low"] is low

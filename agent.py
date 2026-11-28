@@ -40,7 +40,9 @@ SALES_GUIDANCE = (
     "cost. Use price or order_items.unit_price for sales and revenue, and "
     "unit_cost only for purchasing cost. Customer spending, sales, and revenue "
     "exclude cancelled orders (orders.status = 'cancelled'). Unpaid, outstanding, "
-    "or receivable invoice amounts exclude paid and cancelled invoices."
+    "or receivable invoice amounts exclude paid and cancelled invoices. A product "
+    "is low on stock, below its reorder level, or due for restocking when "
+    "stock_quantity <= reorder_threshold."
 )
 
 SQL_AGENT_PROMPT = """You are a careful ERP assistant working with a {dialect}

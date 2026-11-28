@@ -28,7 +28,14 @@ from graph import (
     resume_erp_graph,
 )
 from models import Customer, Invoice, Order, Product, PurchaseOrder
-from tools.action_tools import cancel_blocker, next_order_statuses, reminder_blocker
+from tools.action_tools import (
+    cancel_blocker,
+    is_low_stock,
+    next_order_statuses,
+    on_order_quantities,
+    reminder_blocker,
+    restock_quantity,
+)
 
 
 logger = logging.getLogger("erp_agent")
@@ -85,6 +92,8 @@ def _final_answer(values: dict[str, Any]) -> dict[str, Any]:
 
 def _records(session: Session) -> dict[str, list[dict[str, Any]]]:
     today = date.today()
+    products = list(session.scalars(select(Product).order_by(Product.id)))
+    on_order = on_order_quantities(session, [p.id for p in products])
     orders = session.scalars(
         select(Order)
         .options(selectinload(Order.items), selectinload(Order.invoice))
@@ -110,8 +119,12 @@ def _records(session: Session) -> dict[str, list[dict[str, Any]]]:
                 "cost": float(p.unit_cost),
                 "stock": p.stock_quantity,
                 "thr": p.reorder_threshold,
+                "low": is_low_stock(p.stock_quantity, p.reorder_threshold),
+                "restockQty": restock_quantity(
+                    p.stock_quantity, p.reorder_threshold, on_order.get(p.id, 0)
+                ),
             }
-            for p in session.scalars(select(Product).order_by(Product.id))
+            for p in products
         ],
         "orders": [
             {

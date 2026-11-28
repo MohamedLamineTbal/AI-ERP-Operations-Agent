@@ -110,7 +110,8 @@ _PURCHASE_ORDER_LOCK = 1
 
 
 def is_low_stock(stock_quantity: int, reorder_threshold: int) -> bool:
-    return stock_quantity < reorder_threshold
+    # The threshold is a reorder point: reaching it is the signal to reorder.
+    return stock_quantity <= reorder_threshold
 
 
 def restock_quantity(stock_quantity: int, reorder_threshold: int, on_order: int) -> int:
@@ -121,7 +122,8 @@ def restock_quantity(stock_quantity: int, reorder_threshold: int, on_order: int)
     return max(0, target - stock_quantity - on_order)
 
 
-def _on_order(session: Session, product_ids: Iterable[int]) -> dict[int, int]:
+def on_order_quantities(session: Session, product_ids: Iterable[int]) -> dict[int, int]:
+    """Units on draft or ordered purchase orders, for each product that has any."""
     rows = session.execute(
         select(PurchaseOrder.product_id, func.sum(PurchaseOrder.quantity))
         .where(
@@ -137,7 +139,7 @@ def restock_quantities(product_ids: Iterable[int]) -> dict[int, int]:
     """Units to order for each listed product that needs restocking now."""
     product_ids = set(product_ids)
     with Session(engine) as session:
-        on_order = _on_order(session, product_ids)
+        on_order = on_order_quantities(session, product_ids)
         quantities = {
             product_id: restock_quantity(stock, threshold, on_order.get(product_id, 0))
             for product_id, stock, threshold in session.execute(
@@ -226,7 +228,7 @@ def _create_purchase_order(
     if product is None:
         raise BusinessActionError(f"Product {action.product_id} does not exist.")
     if restock:
-        on_order = _on_order(session, [product.id]).get(product.id, 0)
+        on_order = on_order_quantities(session, [product.id]).get(product.id, 0)
         needed = restock_quantity(
             product.stock_quantity, product.reorder_threshold, on_order
         )

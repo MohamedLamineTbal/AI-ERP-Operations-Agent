@@ -52,7 +52,7 @@
   const invoice = (id) => byId(DB.invoices, id);
   const invoiceForOrder = (orderId) => DB.invoices.find((i) => i.orderId === orderId);
   const companyOf = (customerId) => (customer(customerId) || { company: "" }).company;
-  const isLow = (p) => p.stock < p.thr;
+  const isLow = (p) => p.low;
   const daysLate = (inv) => Math.max(0, -inv.dueIn);
   const customerOrders = (c) => DB.orders.filter((o) => o.customerId === c.id);
   const customerInvoices = (c) => DB.invoices.filter((i) => i.customerId === c.id);
@@ -108,7 +108,7 @@
     return btn;
   }
   const withView = (label, node) => frag(toggle(label, node), node);
-  const TONE = { pending: "warn", processing: "info", shipped: "info", completed: "good", cancelled: "muted", overdue: "bad", paid: "good", sent: "info", draft: "muted", ordered: "info", received: "good", "below reorder level": "bad", "in stock": "good" };
+  const TONE = { pending: "warn", processing: "info", shipped: "info", completed: "good", cancelled: "muted", overdue: "bad", paid: "good", sent: "info", draft: "muted", ordered: "info", received: "good", "low stock": "bad", "in stock": "good" };
   const statusPill = (s) => el("span", "status " + (TONE[s] || "muted"), cap(s));
   const CHECK_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
@@ -478,7 +478,7 @@
       title: "Products", noun: "product",
       rows: () => DB.products,
       search: (p) => `${p.name} ${p.sku}`,
-      filters: [{ label: "All", test: () => true }, { label: "Below reorder level", test: isLow }],
+      filters: [{ label: "All", test: () => true }, { label: "Low stock", test: isLow }],
       columns: [
         { label: "Product", value: (p) => p.name, link: true },
         { label: "SKU", value: (p) => p.sku, narrowHide: true, nowrap: true },
@@ -486,12 +486,12 @@
         { label: "Reorder at", value: (p) => p.thr, num: true },
         { label: "Price", value: (p) => p.price, show: (p) => fmt(p.price), num: true, narrowHide: true },
         { label: "Unit cost", value: (p) => p.cost, show: (p) => fmt(p.cost), num: true, narrowHide: true },
-        { label: "Stock", value: (p) => (isLow(p) ? 0 : 1), show: (p) => statusPill(isLow(p) ? "below reorder level" : "in stock") },
+        { label: "Stock", value: (p) => (isLow(p) ? 0 : 1), show: (p) => statusPill(isLow(p) ? "low stock" : "in stock") },
       ],
       summary: (rows) => {
         const low = rows.filter(isLow).length;
         const value = round2(rows.reduce((s, p) => s + p.stock * p.cost, 0));
-        return [`${plural(rows.length, "product")}, holding ${fmt(value)} of stock at cost. `, b(`${low} below their reorder level`), "."];
+        return [`${plural(rows.length, "product")}, holding ${fmt(value)} of stock at cost. `, b(`${low} low on stock`), "."];
       },
       detail: productDetail,
     },
@@ -749,7 +749,7 @@
     const qty = el("input");
     qty.type = "number";
     qty.min = "1";
-    qty.value = String(isLow(p) ? p.thr * 2 - p.stock : p.thr);
+    qty.value = String(p.restockQty || p.thr);
     qty.id = "po-qty";
     const qlabel = el("label", null, "Quantity");
     qlabel.htmlFor = "po-qty";

@@ -216,8 +216,9 @@ using price", and the cancelled-order rule so the agent's totals match the Recor
 **Consequences.**
 
 - One definition per business term, shared by generation and review, so the two steps can't disagree.
-- The frontend computes the same figures separately, so each definition must be kept in step by hand. "Low stock"
-  already differs between the two (#12).
+- The frontend computes some of the same figures separately, so those must be kept in step by hand. Rules the action
+  layer owns are sent by the API instead: since #12, "low stock" (`stock_quantity <= reorder_threshold`) is one
+  Python rule, stated in the block, used by restocking, and sent to the Records page per product.
 - The definitions guide the model, but nothing enforces them.
 
 ## ADR-0009: Groq-hosted model at temperature 0
