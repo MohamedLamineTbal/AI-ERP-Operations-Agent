@@ -61,32 +61,62 @@ def test_create_purchase_order_requires_existing_product() -> None:
         create_purchase_order(MISSING_ID, 10, "Product does not exist")
 
 
-def test_cancel_order() -> None:
+def _pending_order_id(with_invoice: bool) -> int:
     with Session(engine) as session:
-        order = session.scalar(select(Order).where(Order.status == "pending"))
-        assert order is not None
-        order_id = order.id
-        original_status = order.status
-        original_reason = order.cancellation_reason
+        invoiced = select(Invoice.order_id)
+        condition = Order.id.in_(invoiced) if with_invoice else Order.id.not_in(invoiced)
+        order_id = session.scalar(
+            select(Order.id).where(Order.status == "pending", condition).order_by(Order.id)
+        )
+    assert order_id is not None
+    return order_id
 
-    try:
-        result = cancel_order(order_id, "Customer requested cancellation")
-        assert result["status"] == "cancelled"
 
-        with Session(engine) as session:
-            cancelled_order = session.get(Order, order_id)
-            assert cancelled_order is not None
-            assert cancelled_order.status == "cancelled"
-            assert (
-                cancelled_order.cancellation_reason
-                == "Customer requested cancellation"
-            )
-    finally:
-        with Session(admin_engine) as session, session.begin():
-            order = session.get(Order, order_id)
-            assert order is not None
-            order.status = original_status
-            order.cancellation_reason = original_reason
+def _set_invoice_status(order_id: int, status: str) -> int:
+    with Session(admin_engine) as session, session.begin():
+        invoice = session.scalar(select(Invoice).where(Invoice.order_id == order_id))
+        invoice.status = status
+        return invoice.id
+
+
+def test_cancel_order_without_an_invoice() -> None:
+    order_id = _pending_order_id(with_invoice=False)
+
+    result = cancel_order(order_id, "Customer requested cancellation")
+
+    assert result["cancelled_invoice_id"] is None
+    with Session(engine) as session:
+        order = session.get(Order, order_id)
+        assert (order.status, order.cancellation_reason) == (
+            "cancelled",
+            "Customer requested cancellation",
+        )
+
+
+@pytest.mark.parametrize("invoice_status", ["draft", "sent", "overdue", "cancelled"])
+def test_cancelling_an_order_cancels_its_unpaid_invoice(invoice_status: str) -> None:
+    order_id = _pending_order_id(with_invoice=True)
+    invoice_id = _set_invoice_status(order_id, invoice_status)
+
+    result = cancel_order(order_id, "Customer requested cancellation")
+
+    already_cancelled = invoice_status == "cancelled"
+    assert result["cancelled_invoice_id"] == (None if already_cancelled else invoice_id)
+    with Session(engine) as session:
+        assert session.get(Order, order_id).status == "cancelled"
+        assert session.get(Invoice, invoice_id).status == "cancelled"
+
+
+def test_an_order_with_a_paid_invoice_is_not_cancelled() -> None:
+    order_id = _pending_order_id(with_invoice=True)
+    invoice_id = _set_invoice_status(order_id, "paid")
+
+    with pytest.raises(BusinessActionError, match="paid invoice"):
+        cancel_order(order_id, "Customer requested cancellation")
+
+    with Session(engine) as session:
+        assert session.get(Order, order_id).status == "pending"
+        assert session.get(Invoice, invoice_id).status == "paid"
 
 
 def test_cancel_order_requires_existing_order() -> None:

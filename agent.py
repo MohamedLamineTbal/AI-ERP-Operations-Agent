@@ -39,7 +39,8 @@ SALES_GUIDANCE = (
     "products.price is the selling price and products.unit_cost is the supplier "
     "cost. Use price or order_items.unit_price for sales and revenue, and "
     "unit_cost only for purchasing cost. Customer spending, sales, and revenue "
-    "exclude cancelled orders (orders.status = 'cancelled')."
+    "exclude cancelled orders (orders.status = 'cancelled'). Unpaid, outstanding, "
+    "or receivable invoice amounts exclude paid and cancelled invoices."
 )
 
 SQL_AGENT_PROMPT = """You are a careful ERP assistant working with a {dialect}
