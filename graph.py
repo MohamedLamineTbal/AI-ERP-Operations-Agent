@@ -33,6 +33,7 @@ from tools.proposal_tools import (
 )
 from tools.sql_tools import MAX_RESULT_ROWS, execute_readonly_sql, validate_readonly_sql
 from tools.action_tools import (
+    BusinessActionError,
     cancel_order,
     create_purchase_order,
     eligible_reminder_invoice_ids,
@@ -112,6 +113,9 @@ class AgentState(TypedDict, total=False):
     approval_status: Optional[Literal["pending", "approved", "rejected"]]
     action_result: Optional[dict[str, Any]]
     action_results: list[dict[str, Any]]
+    # Set only from BusinessActionError, whose messages are written for people;
+    # "error" may hold internal text and never reaches the browser.
+    refusal_reason: Optional[str]
 
 
 class AnswerReview(BaseModel):
@@ -638,12 +642,21 @@ class ERPGraphNodes:
                 "action_results": results,
                 "action_result": results[0] if len(results) == 1 else None,
                 "error": None,
+                "refusal_reason": None,
+            }
+        except BusinessActionError as error:
+            return {
+                "action_results": [],
+                "action_result": None,
+                "error": f"Action refused: {error}",
+                "refusal_reason": str(error),
             }
         except Exception as error:
             return {
                 "action_results": [],
                 "action_result": None,
                 "error": f"Action execution failed: {error}",
+                "refusal_reason": None,
             }
 
     def finish_action(self, state: AgentState) -> dict[str, Any]:
@@ -865,6 +878,7 @@ def initial_state(question: str) -> AgentState:
         "approval_status": None,
         "action_result": None,
         "action_results": [],
+        "refusal_reason": None,
         "action_tool": None,
     }
 

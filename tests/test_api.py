@@ -1,6 +1,7 @@
 """HTTP API tests: streamed answers, approvals, and records."""
 
 import json
+import threading
 from typing import Any, Callable, Iterator
 
 import pytest
@@ -10,7 +11,9 @@ from langchain_core.messages import AIMessage
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from api import APPROVAL_TTL, QUERY_FAILED, create_app
+import api as api_module
+import graph as graph_module
+from api import APPROVAL_TTL, CHANGE_FAILED, QUERY_FAILED, create_app
 from database import create_checkpointer, engine
 from graph import AgentState, ERPGraphNodes, build_erp_graph
 from models import PendingApproval, Product, PurchaseOrder
@@ -327,9 +330,7 @@ def test_an_expired_change_is_refused_and_shown_as_expired() -> None:
         assert session.scalar(select(func.count(PurchaseOrder.id))) == before
 
 
-def test_a_purchase_order_is_not_created_if_its_cost_changed_since_approval(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+def test_a_purchase_order_is_not_created_if_its_cost_changed_since_approval() -> None:
     product = _first_product()
     client = _client(PurchaseOrderNodes(product.id))
     approval = _events(client.post("/api/ask", json={"question": "Order 3."}))[-1]
@@ -341,7 +342,7 @@ def test_a_purchase_order_is_not_created_if_its_cost_changed_since_approval(
     decision = client.post(f"/api/approvals/{approval['id']}", json={"approved": True}).json()
 
     assert decision["applied"] is False
-    assert f"changed from {product.unit_cost} to {product.unit_cost + 1}" in caplog.text
+    assert f"changed from {product.unit_cost} to {product.unit_cost + 1}" in decision["reason"]
     with Session(engine) as session:
         assert session.scalar(select(func.count(PurchaseOrder.id))) == before
 
@@ -356,3 +357,73 @@ def test_finished_runs_leave_no_checkpoints_behind(
         threads = list(connection.scalars(text("SELECT DISTINCT thread_id FROM checkpoints")))
 
     assert threads == []
+
+
+def test_an_internal_failure_is_reported_without_its_details(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(**_: Any) -> None:
+        raise RuntimeError("connection to db-internal:5432 failed: password=hunter2")
+
+    monkeypatch.setattr(graph_module, "create_purchase_order", broken)
+    client = _client(PurchaseOrderNodes(_first_product().id))
+    approval = _events(client.post("/api/ask", json={"question": "Order 3."}))[-1]
+
+    response = client.post(f"/api/approvals/{approval['id']}", json={"approved": True})
+
+    assert response.json() == {
+        "status": "approved",
+        "applied": False,
+        "results": [],
+        "reason": CHANGE_FAILED,
+    }
+    assert "hunter2" not in response.text and "db-internal" not in response.text
+
+
+def test_a_change_that_could_not_be_resumed_keeps_waiting_and_can_be_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _client(PurchaseOrderNodes(_first_product().id))
+    approval = _events(client.post("/api/ask", json={"question": "Order 3."}))[-1]
+    real_resume = api_module.resume_erp_graph
+    calls = []
+
+    def flaky_resume(*args: Any) -> Any:
+        calls.append(args)
+        if len(calls) == 1:
+            raise ConnectionError("database restarting")
+        return real_resume(*args)
+
+    monkeypatch.setattr(api_module, "resume_erp_graph", flaky_resume)
+
+    first = client.post(f"/api/approvals/{approval['id']}", json={"approved": True})
+    assert first.status_code == 503
+    assert "restarting" not in first.text
+    assert [item["id"] for item in client.get("/api/approvals").json()] == [approval["id"]]
+
+    second = client.post(f"/api/approvals/{approval['id']}", json={"approved": True}).json()
+    assert second["applied"] is True
+
+
+def test_two_simultaneous_approvals_of_one_change_apply_it_once() -> None:
+    client = _client(PurchaseOrderNodes(_first_product().id))
+    approval = _events(client.post("/api/ask", json={"question": "Order 3."}))[-1]
+    with Session(engine) as session:
+        before = session.scalar(select(func.count(PurchaseOrder.id)))
+    start = threading.Barrier(2)
+    statuses = []
+
+    def approve() -> None:
+        start.wait()
+        response = client.post(f"/api/approvals/{approval['id']}", json={"approved": True})
+        statuses.append(response.status_code)
+
+    clicks = [threading.Thread(target=approve) for _ in range(2)]
+    for click in clicks:
+        click.start()
+    for click in clicks:
+        click.join(timeout=30)
+
+    assert sorted(statuses) == [200, 404]
+    with Session(engine) as session:
+        assert session.scalar(select(func.count(PurchaseOrder.id))) == before + 1
