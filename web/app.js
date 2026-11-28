@@ -217,6 +217,14 @@
     }
 
     if (tool === "mark_invoice_reminder_sent") {
+      const REMINDER_BLOCKED = {
+        paid: (i) => `Invoice ${i.id} is paid, so it needs no reminder.`,
+        cancelled: (i) => `Invoice ${i.id} is cancelled, so it needs no reminder.`,
+        draft: (i) => `Invoice ${i.id} is a draft and hasn't been sent to the customer.`,
+        order_cancelled: (i) => `Invoice ${i.id} belongs to cancelled order ${i.orderId}.`,
+        not_due: (i) => `Invoice ${i.id} isn't due until ${dateIn(i.dueIn)}.`,
+        already_reminded: (i) => `A reminder for invoice ${i.id} is already on record from ${i.reminder}.`,
+      };
       const rows = args.map((a) => {
         const inv = invoice(a.invoice_id);
         return ["#" + a.invoice_id, inv ? companyOf(inv.customerId) : "", inv ? cap(inv.status) : "", inv ? fmt(inv.amount) : ""];
@@ -227,7 +235,7 @@
         head: ["Invoice", "Customer", "Status", "Amount"],
         rows,
         tableOpts: { num: [3] },
-        headsUp: inv && inv.status === "paid" ? `Invoice ${inv.id} is already paid. A reminder probably isn't needed.` : inv && inv.reminder ? `A reminder for invoice ${inv.id} is already on record from ${inv.reminder}.` : null,
+        headsUp: inv && inv.reminderBlocker ? `${REMINDER_BLOCKED[inv.reminderBlocker](inv)} Approving will fail.` : null,
         terms: "This records that a reminder went out. It doesn't send an email.",
         approveLabel: `Approve ${plural(n, "reminder")}`,
         describe: (results) => ({
@@ -783,7 +791,7 @@
 
   function invoiceDetail(i) {
     const c = customer(i.customerId);
-    const canRemind = (i.status === "overdue" || i.status === "sent") && !i.reminder;
+    const canRemind = !i.reminderBlocker;
     return [
       "Invoice", `Invoice #${i.id}`,
       kv([["Customer", c ? recLink("customers", c.id, c.company) : ""], ["Order", recLink("orders", i.orderId, "#" + i.orderId)], ["Amount", fmt(i.amount)], ["Status", statusPill(i.status)], ["Due", dateIn(i.dueIn)], i.status === "overdue" && ["Days late", String(daysLate(i))], ["Reminder", i.reminder ? `Recorded ${i.reminder}` : "None on record"]]),

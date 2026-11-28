@@ -35,6 +35,7 @@ from tools.sql_tools import MAX_RESULT_ROWS, execute_readonly_sql, validate_read
 from tools.action_tools import (
     cancel_order,
     create_purchase_order,
+    eligible_reminder_invoice_ids,
     get_unit_costs,
     mark_invoice_reminder_sent,
     update_order_status,
@@ -527,10 +528,12 @@ class ERPGraphNodes:
                     )
                 )
         elif action_tool == "mark_invoice_reminder_sent":
-            for row in rows:
-                if row.get("reminder_sent_at") is not None:
+            # The model's SQL only nominates invoices; the database decides.
+            selected = [int(row["invoice_id"]) for row in rows]
+            eligible = eligible_reminder_invoice_ids(selected)
+            for invoice_id in dict.fromkeys(selected):
+                if invoice_id not in eligible:
                     continue
-                invoice_id = int(row["invoice_id"])
                 proposals.append(
                     create_pending_action(
                         "mark_invoice_reminder_sent",
