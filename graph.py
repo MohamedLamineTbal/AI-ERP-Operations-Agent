@@ -29,6 +29,7 @@ from tools.proposal_tools import (
     PendingAction,
     create_pending_action,
     get_action_proposal_tools,
+    mentions_negation,
     prepare_action_proposals,
     validate_pending_action,
 )
@@ -46,6 +47,10 @@ from tools.action_tools import (
 
 
 MAX_SQL_ATTEMPTS = 3
+ASSISTANT_UNAVAILABLE = (
+    "The assistant is not available right now, so nothing was prepared. "
+    "Try again in a moment."
+)
 QUERY_ACTION_TOOLS = ("create_purchase_order", "mark_invoice_reminder_sent")
 MAX_ANSWER_ATTEMPTS = 2
 # The result is sent to the model twice (answer, then check); a small budget keeps one
@@ -131,10 +136,32 @@ class RequestClassification(BaseModel):
     action_tool: Optional[ActionToolName] = None
 
 
+# Shortcuts only for instructions: a request that starts with one of these verbs.
+_BULK_INSTRUCTION = re.compile(
+    r"^\s*(?:please\s+)?(?:restock|replenish|reorder|remind|send|mark|record)\b",
+    re.IGNORECASE,
+)
+_QUESTION_START = re.compile(
+    r"^\s*(?:how|what|which|who|when|where|why|did|do|does|is|are|was|were|should|"
+    r"could|can|would|will)\b",
+    re.IGNORECASE,
+)
+
+
 def _infer_query_action(question: str) -> Optional[ActionToolName]:
-    """Recognize supported set-based actions that require selecting rows first."""
+    """Recognize supported set-based instructions that require selecting rows first.
+
+    Questions, negations and anything not phrased as an instruction return None
+    and go to the model classifier instead.
+    """
     normalized = question.lower()
-    if not re.search(r"\b(?:all|every|each)\b", normalized):
+    if (
+        not _BULK_INSTRUCTION.search(normalized)
+        or normalized.rstrip().endswith("?")
+        or _QUESTION_START.search(normalized)
+        or mentions_negation(normalized)
+        or not re.search(r"\b(?:all|every|each)\b", normalized)
+    ):
         return None
     if re.search(r"\b(?:restock|replenish|reorder)\w*\b", normalized) and re.search(
         r"\b(?:product|item|inventory|stock)\w*\b", normalized
@@ -506,9 +533,12 @@ class ERPGraphNodes:
 
     def prepare_action(self, state: AgentState) -> dict[str, Any]:
         """Create validated, non-executing structured action proposals."""
-        try:
-            if state.get("request_type") == "query_action":
+        if state.get("request_type") == "query_action":
+            try:
                 return self._prepare_query_actions(state)
+            except Exception as error:
+                return {"pending_actions": [], "error": f"Action preparation failed: {error}"}
+        try:
             proposals = prepare_action_proposals(
                 _question_from_state(state), llm=self.llm
             )
@@ -519,8 +549,15 @@ class ERPGraphNodes:
                 "error": f"Action preparation failed: {error}",
                 "refusal_reason": str(error),
             }
-        except Exception as error:
+        except ValueError as error:
             return {"pending_actions": [], "error": f"Action preparation failed: {error}"}
+        except Exception as error:
+            # The model service itself failed; say so rather than guess.
+            return {
+                "pending_actions": [],
+                "error": f"Action preparation failed: {error}",
+                "refusal_reason": ASSISTANT_UNAVAILABLE,
+            }
 
     def _prepare_query_actions(self, state: AgentState) -> dict[str, Any]:
         """Transform selected database rows into deterministic proposals."""

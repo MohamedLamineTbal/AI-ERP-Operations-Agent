@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
-from graph import ERPGraphNodes
+from graph import ASSISTANT_UNAVAILABLE, ERPGraphNodes
 from tools.proposal_tools import PendingAction
 
 
@@ -108,3 +108,55 @@ def test_prepare_action_has_typed_fallback_when_model_returns_prose(
     assert isinstance(proposal, PendingAction)
     assert proposal.tool_name == tool_name
     assert proposal.arguments == expected_arguments
+
+
+class UnavailableModel:
+    def bind_tools(self, tools: Any, **kwargs: Any) -> "UnavailableModel":
+        return self
+
+    def invoke(self, messages: Any) -> AIMessage:
+        raise RuntimeError("429 Too Many Requests: rate limit reached")
+
+
+def test_a_failing_model_service_is_reported_not_guessed_around() -> None:
+    nodes = ERPGraphNodes.__new__(ERPGraphNodes)
+    nodes.llm = UnavailableModel()
+
+    result = nodes.prepare_action({"messages": [HumanMessage(content="cancel order 42")]})
+
+    assert result["pending_actions"] == []
+    assert result["refusal_reason"] == ASSISTANT_UNAVAILABLE
+
+
+def test_a_negated_request_is_never_turned_into_a_change_by_the_fallback() -> None:
+    nodes = ERPGraphNodes.__new__(ERPGraphNodes)
+    nodes.llm = NarratingToolModel()
+
+    result = nodes.prepare_action({"messages": [HumanMessage(content="Don't cancel order 42")]})
+
+    assert result["pending_actions"] == []
+    assert result["refusal_reason"].startswith("Your request says not to do something")
+
+
+class DecliningModel:
+    """Groq's answer when a tool call is required and the model writes prose."""
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> "DecliningModel":
+        return self
+
+    def invoke(self, messages: Any) -> AIMessage:
+        error = RuntimeError("Error code: 400")
+        error.body = {"error": {"code": "tool_use_failed", "failed_generation": "DONE"}}
+        raise error
+
+
+def test_a_model_that_declines_to_call_a_tool_is_not_called_unavailable() -> None:
+    nodes = ERPGraphNodes.__new__(ERPGraphNodes)
+    nodes.llm = DecliningModel()
+
+    result = nodes.prepare_action(
+        {"messages": [HumanMessage(content="Do NOT restock all low-stock products")]}
+    )
+
+    assert result["pending_actions"] == []
+    assert result["refusal_reason"].startswith("Your request says not to do something")
