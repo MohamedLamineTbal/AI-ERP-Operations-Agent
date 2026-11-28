@@ -1,6 +1,6 @@
 """End-to-end tests for query-then-action LangGraph requests."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 from uuid import uuid4
@@ -271,6 +271,39 @@ def test_restock_batch_rejection_creates_no_purchase_orders() -> None:
     assert after_ids == before_ids
     assert completed["action_results"] == []
     assert completed["approval_status"] == "rejected"
+
+
+def test_bulk_reminders_skip_ineligible_invoices_the_query_selected() -> None:
+    with Session(admin_engine) as session, session.begin():
+        invoices = list(session.scalars(select(Invoice).order_by(Invoice.id).limit(4)))
+        eligible, paid, reminded, not_due = invoices
+        for invoice in invoices:
+            invoice.status = "overdue"
+            invoice.due_date = date.today() - timedelta(days=10)
+            invoice.reminder_sent_at = None
+        paid.status = "paid"
+        reminded.reminder_sent_at = datetime(2026, 1, 5, tzinfo=timezone.utc)
+        not_due.status = "sent"
+        not_due.due_date = date.today() + timedelta(days=3)
+        ids = [invoice.id for invoice in invoices]
+        eligible_id = eligible.id
+
+    # A careless selection: no status or date filter, no reminder_sent_at, a duplicate row.
+    id_list = ", ".join(str(i) for i in ids + [ids[0]])
+    query = f"SELECT id AS invoice_id FROM invoices JOIN unnest(ARRAY[{id_list}]) AS pick(id) USING (id)"
+    graph = build_erp_graph(QueryThenActionNodes("mark_invoice_reminder_sent", query))
+    approval = get_interrupt_payload(
+        run_erp_graph(
+            "Send reminders for every overdue invoice.",
+            graph,
+            create_thread_config(f"reminders-filtered-{uuid4()}"),
+        )
+    )
+
+    assert approval is not None
+    assert [action["arguments"] for action in approval["actions"]] == [
+        {"invoice_id": eligible_id}
+    ]
 
 
 def test_overdue_reminder_rejection_leaves_invoice_unchanged() -> None:

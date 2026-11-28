@@ -1,6 +1,6 @@
 """Integration tests for explicit ERP business actions."""
 
-from datetime import datetime
+from datetime import date, datetime, timedelta, timezone
 from itertools import product as pairs
 from typing import get_args
 
@@ -205,6 +205,43 @@ def test_mark_invoice_reminder_sent() -> None:
             invoice = session.get(Invoice, invoice_id)
             assert invoice is not None
             invoice.reminder_sent_at = original_sent_at
+
+
+@pytest.mark.parametrize(
+    "status, due_in_days, reminded, order_status, refusal",
+    [
+        ("overdue", -10, False, "pending", None),
+        ("sent", -1, False, "pending", None),
+        ("sent", 0, False, "pending", "isn't due"),
+        ("sent", 5, False, "pending", "isn't due"),
+        ("paid", -10, False, "completed", "is paid"),
+        ("cancelled", -10, False, "pending", "is cancelled"),
+        ("draft", -10, False, "pending", "is a draft"),
+        ("overdue", -10, False, "cancelled", "cancelled order"),
+        ("overdue", -10, True, "pending", "already on record"),
+    ],
+)
+def test_reminders_only_go_to_invoices_that_are_owed_and_past_due(
+    status: str, due_in_days: int, reminded: bool, order_status: str, refusal: str | None
+) -> None:
+    earlier = datetime(2026, 1, 5, tzinfo=timezone.utc)
+    with Session(admin_engine) as session, session.begin():
+        invoice = session.scalar(select(Invoice).order_by(Invoice.id))
+        invoice.status = status
+        invoice.due_date = date.today() + timedelta(days=due_in_days)
+        invoice.reminder_sent_at = earlier if reminded else None
+        invoice.order.status = order_status
+        session.flush()
+        try:
+            if refusal is None:
+                mark_invoice_reminder_sent(invoice.id, _session=session)
+                assert invoice.reminder_sent_at is not None
+            else:
+                with pytest.raises(BusinessActionError, match=refusal):
+                    mark_invoice_reminder_sent(invoice.id, _session=session)
+                assert invoice.reminder_sent_at == (earlier if reminded else None)
+        finally:
+            session.rollback()
 
 
 def test_mark_invoice_reminder_requires_existing_invoice() -> None:

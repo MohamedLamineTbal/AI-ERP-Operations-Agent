@@ -7,6 +7,7 @@ import json
 import logging
 import secrets
 from collections.abc import Sequence
+from datetime import date
 from typing import Any, Iterator, Optional
 
 from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Response
@@ -27,7 +28,7 @@ from graph import (
     resume_erp_graph,
 )
 from models import Customer, Invoice, Order, Product, PurchaseOrder
-from tools.action_tools import cancel_blocker, next_order_statuses
+from tools.action_tools import cancel_blocker, next_order_statuses, reminder_blocker
 
 
 logger = logging.getLogger("erp_agent")
@@ -83,6 +84,7 @@ def _final_answer(values: dict[str, Any]) -> dict[str, Any]:
 
 
 def _records(session: Session) -> dict[str, list[dict[str, Any]]]:
+    today = date.today()
     orders = session.scalars(
         select(Order)
         .options(selectinload(Order.items), selectinload(Order.invoice))
@@ -143,8 +145,13 @@ def _records(session: Session) -> dict[str, list[dict[str, Any]]]:
                 "status": i.status,
                 "dueDate": i.due_date.isoformat(),
                 "reminder": i.reminder_sent_at.isoformat() if i.reminder_sent_at else None,
+                "reminderBlocker": reminder_blocker(
+                    i.status, i.due_date, i.reminder_sent_at, i.order.status, today
+                ),
             }
-            for i in session.scalars(select(Invoice).order_by(Invoice.id))
+            for i in session.scalars(
+                select(Invoice).options(selectinload(Invoice.order)).order_by(Invoice.id)
+            )
         ],
         "purchaseOrders": [
             {

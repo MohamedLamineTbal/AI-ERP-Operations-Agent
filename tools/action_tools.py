@@ -7,7 +7,7 @@ graph calls them only after a human approves the matching proposal.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -50,6 +50,53 @@ def cancel_blocker(status: str, invoice_status: str | None) -> CancelBlocker | N
 def next_order_statuses(status: str) -> list[OrderStatus]:
     """The statuses update_order_status accepts from *status*."""
     return [s for s in ORDER_TRANSITIONS[status] if s != "cancelled"]
+
+
+ReminderBlocker = Literal[
+    "paid", "cancelled", "draft", "order_cancelled", "not_due", "already_reminded"
+]
+
+
+def reminder_blocker(
+    status: str,
+    due_date: date,
+    reminder_sent_at: datetime | None,
+    order_status: str,
+    today: date,
+) -> ReminderBlocker | None:
+    """Why an invoice can't get a reminder today, or None if it can."""
+    if status in ("paid", "cancelled", "draft"):
+        return status
+    if order_status == "cancelled":
+        return "order_cancelled"
+    if status == "sent" and due_date >= today:
+        return "not_due"
+    # Recording a second reminder would overwrite the first one's time.
+    if reminder_sent_at is not None:
+        return "already_reminded"
+    return None
+
+
+def eligible_reminder_invoice_ids(invoice_ids: Iterable[int]) -> set[int]:
+    """The listed invoices that exist and can get a reminder today."""
+    today = date.today()
+    with Session(engine) as session:
+        rows = session.execute(
+            select(
+                Invoice.id,
+                Invoice.status,
+                Invoice.due_date,
+                Invoice.reminder_sent_at,
+                Order.status,
+            )
+            .join(Order, Invoice.order_id == Order.id)
+            .where(Invoice.id.in_(set(invoice_ids)))
+        )
+        return {
+            invoice_id
+            for invoice_id, *state in rows
+            if reminder_blocker(*state, today) is None
+        }
 
 
 class BusinessActionError(ValueError):
@@ -254,6 +301,19 @@ def mark_invoice_reminder_sent(
         return _mark_invoice_reminder_sent(session, action)
 
 
+_REMINDER_REFUSALS: dict[str, str] = {
+    "paid": "Invoice {invoice.id} is paid, so it needs no reminder.",
+    "cancelled": "Invoice {invoice.id} is cancelled, so it needs no reminder.",
+    "draft": "Invoice {invoice.id} is a draft and hasn't been sent to the customer.",
+    "order_cancelled": "Invoice {invoice.id} belongs to cancelled order {invoice.order_id}.",
+    "not_due": "Invoice {invoice.id} isn't due until {invoice.due_date}.",
+    "already_reminded": (
+        "A reminder for invoice {invoice.id} is already on record from "
+        "{invoice.reminder_sent_at:%Y-%m-%d}."
+    ),
+}
+
+
 def _mark_invoice_reminder_sent(
     session: Session, action: MarkInvoiceReminderSentInput
 ) -> dict[str, Any]:
@@ -263,6 +323,17 @@ def _mark_invoice_reminder_sent(
     )
     if invoice is None:
         raise BusinessActionError(f"Invoice {action.invoice_id} does not exist.")
+    blocker = reminder_blocker(
+        invoice.status,
+        invoice.due_date,
+        invoice.reminder_sent_at,
+        invoice.order.status,
+        date.today(),
+    )
+    if blocker is not None:
+        raise BusinessActionError(
+            _REMINDER_REFUSALS[blocker].format(invoice=invoice)
+        )
 
     invoice.reminder_sent_at = datetime.now(timezone.utc)
     session.flush()
