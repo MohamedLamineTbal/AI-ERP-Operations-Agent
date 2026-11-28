@@ -60,7 +60,9 @@ def _cancel_order_proposal(order_id: int, reason: str) -> str:
         reason=action.reason,
         what_will_change=(
             f"Order {action.order_id} would be set to cancelled and its "
-            "cancellation reason would be recorded."
+            "cancellation reason would be recorded. Its invoice, unless already "
+            "cancelled, would be cancelled too; if the invoice is paid, the "
+            "cancellation is refused."
         ),
     ).model_dump_json()
 

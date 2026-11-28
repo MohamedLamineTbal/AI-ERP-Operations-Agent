@@ -27,7 +27,7 @@ from graph import (
     resume_erp_graph,
 )
 from models import Customer, Invoice, Order, Product, PurchaseOrder
-from tools.action_tools import can_cancel, next_order_statuses
+from tools.action_tools import cancel_blocker, next_order_statuses
 
 
 logger = logging.getLogger("erp_agent")
@@ -84,7 +84,9 @@ def _final_answer(values: dict[str, Any]) -> dict[str, Any]:
 
 def _records(session: Session) -> dict[str, list[dict[str, Any]]]:
     orders = session.scalars(
-        select(Order).options(selectinload(Order.items)).order_by(Order.id)
+        select(Order)
+        .options(selectinload(Order.items), selectinload(Order.invoice))
+        .order_by(Order.id)
     )
     return {
         "customers": [
@@ -115,7 +117,9 @@ def _records(session: Session) -> dict[str, list[dict[str, Any]]]:
                 "customerId": o.customer_id,
                 "status": o.status,
                 "nextStatuses": next_order_statuses(o.status),
-                "cancellable": can_cancel(o.status),
+                "cancelBlocker": cancel_blocker(
+                    o.status, o.invoice.status if o.invoice else None
+                ),
                 "total": float(o.total_amount),
                 "createdAt": o.created_at.isoformat(),
                 "reason": o.cancellation_reason,

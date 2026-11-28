@@ -163,7 +163,7 @@ def grant_logins(connection: Connection) -> None:
             ("GRANT INSERT ON purchase_orders TO %I", [app]),
             ("GRANT USAGE ON SEQUENCE %s TO %I", [sequence, app]),
             ("GRANT UPDATE (status, cancellation_reason) ON orders TO %I", [app]),
-            ("GRANT UPDATE (reminder_sent_at) ON invoices TO %I", [app]),
+            ("GRANT UPDATE (status, reminder_sent_at) ON invoices TO %I", [app]),
         ],
     )
 

@@ -32,8 +32,19 @@ ORDER_TRANSITIONS: dict[str, tuple[OrderStatus, ...]] = {
 }
 
 
-def can_cancel(status: str) -> bool:
-    return "cancelled" in ORDER_TRANSITIONS[status]
+CancelBlocker = Literal["cancelled", "fulfilled", "paid_invoice"]
+
+
+def cancel_blocker(status: str, invoice_status: str | None) -> CancelBlocker | None:
+    """Why an order in this state can't be cancelled, or None if it can."""
+    if status == "cancelled":
+        return "cancelled"
+    if "cancelled" not in ORDER_TRANSITIONS[status]:
+        return "fulfilled"
+    # A paid invoice needs a refund first, and there is no refund workflow yet.
+    if invoice_status == "paid":
+        return "paid_invoice"
+    return None
 
 
 def next_order_statuses(status: str) -> list[OrderStatus]:
@@ -133,7 +144,7 @@ def _create_purchase_order(
 def cancel_order(
     order_id: int, reason: str, *, _session: Session | None = None
 ) -> dict[str, Any]:
-    """Cancel an eligible order and retain the cancellation reason."""
+    """Cancel an eligible order, record the reason, and cancel its unpaid invoice."""
     action = CancelOrderInput(order_id=order_id, reason=reason)
 
     if _session is not None:
@@ -149,21 +160,35 @@ def _cancel_order(session: Session, action: CancelOrderInput) -> dict[str, Any]:
     )
     if order is None:
         raise BusinessActionError(f"Order {action.order_id} does not exist.")
-    if order.status == "cancelled":
+    invoice = session.scalar(
+        select(Invoice).where(Invoice.order_id == order.id).with_for_update()
+    )
+    blocker = cancel_blocker(order.status, invoice.status if invoice else None)
+    if blocker == "cancelled":
         raise BusinessActionError(f"Order {action.order_id} is already cancelled.")
-    if not can_cancel(order.status):
+    if blocker == "fulfilled":
         raise BusinessActionError(
             f"Order {action.order_id} is {order.status} and cannot be cancelled."
+        )
+    if blocker == "paid_invoice":
+        raise BusinessActionError(
+            f"Order {action.order_id} has paid invoice {invoice.id}. "
+            "Refund it before cancelling the order."
         )
 
     order.status = "cancelled"
     order.cancellation_reason = action.reason
+    cancelled_invoice_id = None
+    if invoice is not None and invoice.status != "cancelled":
+        invoice.status = "cancelled"
+        cancelled_invoice_id = invoice.id
     session.flush()
 
     return {
         "id": order.id,
         "status": order.status,
         "cancellation_reason": order.cancellation_reason,
+        "cancelled_invoice_id": cancelled_invoice_id,
     }
 
 

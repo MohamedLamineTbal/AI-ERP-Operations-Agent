@@ -196,12 +196,11 @@
         const inv = o && invoiceForOrder(o.id);
         if (!o) headsUp = `Order ${args[0].order_id} wasn't found, so approving will fail.`;
         else if (o.status === "cancelled") headsUp = `Order ${o.id} is cancelled, so approving will fail.`;
-        else if (cancelling && !o.cancellable) headsUp = `Order ${o.id} is ${o.status}. Shipped and completed orders can't be cancelled, so approving will fail.`;
+        else if (cancelling && o.cancelBlocker === "fulfilled") headsUp = `Order ${o.id} is ${o.status}. Shipped and completed orders can't be cancelled, so approving will fail.`;
         else if (!cancelling && args[0].new_status === o.status) headsUp = `Order ${o.id} is already ${o.status}, so approving will fail.`;
         else if (!cancelling && !o.nextStatuses.includes(args[0].new_status)) headsUp = `Order ${o.id} is ${o.status}, and orders only move forward (pending, processing, shipped, completed), so approving will fail.`;
-        else if (cancelling && inv && inv.status === "overdue") headsUp = `Invoice #${inv.id} for ${fmt(inv.amount)} is overdue on this order. Cancelling the order doesn't cancel or change the invoice.`;
-        else if (cancelling && inv && inv.status === "paid") headsUp = `Invoice #${inv.id} for ${fmt(inv.amount)} is already paid. Cancelling the order doesn't refund it.`;
-        else if (cancelling && inv && inv.status === "sent") headsUp = `Invoice #${inv.id} for ${fmt(inv.amount)} has been sent for this order. Cancelling the order doesn't change the invoice.`;
+        else if (cancelling && o.cancelBlocker === "paid_invoice") headsUp = `Invoice #${inv.id} for ${fmt(inv.amount)} is paid. It has to be refunded before this order can be cancelled, so approving will fail.`;
+        else if (cancelling && inv && inv.status !== "cancelled") headsUp = `Invoice #${inv.id} for ${fmt(inv.amount)} (${inv.status}) will be cancelled too.`;
       }
       return {
         title: cancelling ? (n === 1 ? `Cancel order ${args[0].order_id}?` : `Cancel ${n} orders?`) : (n === 1 ? `Change order ${args[0].order_id} to ${args[0].new_status}?` : `Change ${n} orders?`),
@@ -209,10 +208,10 @@
         rows,
         tableOpts: { num: [2] },
         headsUp,
-        terms: cancelling ? "The cancellation reason is saved on the order." : "Only the status changes.",
+        terms: cancelling ? "The cancellation reason is saved on the order. Its invoice is cancelled with it, unless the invoice is paid, which stops the cancellation." : "Only the status changes.",
         approveLabel: cancelling ? (n === 1 ? "Approve cancellation" : `Approve ${n} cancellations`) : (n === 1 ? "Approve status change" : `Approve ${n} status changes`),
         describe: (results) => ({
-          text: results.length === 1 ? `Done. Order ${results[0].id} is now ${results[0].status}.` : `Done. Updated ${plural(results.length, "order")}.`,
+          text: results.length === 1 ? `Done. Order ${results[0].id} is now ${results[0].status}.${results[0].cancelled_invoice_id ? ` Invoice #${results[0].cancelled_invoice_id} was cancelled too.` : ""}` : `Done. Updated ${plural(results.length, "order")}.`,
         }),
       };
     }
@@ -513,7 +512,7 @@
       title: "Invoices", noun: "invoice", byNumber: true,
       rows: () => DB.invoices,
       search: (i) => companyOf(i.customerId),
-      filters: ["overdue", "sent", "draft", "paid"].reduce((f, s) => f.concat({ label: cap(s), test: (i) => i.status === s }), [{ label: "All", test: () => true }]),
+      filters: ["overdue", "sent", "draft", "paid", "cancelled"].reduce((f, s) => f.concat({ label: cap(s), test: (i) => i.status === s }), [{ label: "All", test: () => true }]),
       columns: [
         { label: "Invoice", value: (i) => i.id, show: (i) => "#" + i.id, link: true },
         { label: "Customer", value: (i) => companyOf(i.customerId) },
@@ -524,7 +523,7 @@
       ],
       summary: (rows) => {
         const od = rows.filter((i) => i.status === "overdue");
-        const unpaid = round2(rows.filter((i) => i.status !== "paid").reduce((s, i) => s + i.amount, 0));
+        const unpaid = round2(rows.filter((i) => i.status !== "paid" && i.status !== "cancelled").reduce((s, i) => s + i.amount, 0));
         return [`${plural(rows.length, "invoice")}, ${fmt(unpaid)} not yet paid. `, b(`${od.length} overdue, ${fmt(round2(od.reduce((s, i) => s + i.amount, 0)))}`), "."];
       },
       detail: invoiceDetail,
@@ -772,7 +771,7 @@
       slabel.htmlFor = "order-status";
       boxes.push(actionBox([slabel, sel], "Prepare change", () => `Change order ${o.id} status to ${sel.value.toLowerCase()}.`));
     }
-    if (o.cancellable) boxes.push(actionBox([], "Prepare cancellation", () => `Cancel order ${o.id}.`));
+    if (!o.cancelBlocker) boxes.push(actionBox([], "Prepare cancellation", () => `Cancel order ${o.id}.`));
     const changes = boxes.length ? sectionOf("Changes", ...boxes) : null;
     return [
       "Order", `Order #${o.id}`,
