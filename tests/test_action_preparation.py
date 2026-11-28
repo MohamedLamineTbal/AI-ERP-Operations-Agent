@@ -16,10 +16,12 @@ class RequiredToolModel:
         self.binding_kwargs: dict[str, Any] = {}
 
     def bind_tools(self, tools: Any, **kwargs: Any) -> "RequiredToolModel":
-        self.binding_kwargs = kwargs
+        self.binding_kwargs = self.binding_kwargs or kwargs
         return self
 
     def invoke(self, messages: Any) -> AIMessage:
+        if any(getattr(m, "tool_calls", None) for m in messages):
+            return AIMessage(content="DONE")
         return AIMessage(
             content="",
             tool_calls=[

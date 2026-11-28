@@ -427,3 +427,27 @@ def test_two_simultaneous_approvals_of_one_change_apply_it_once() -> None:
     assert sorted(statuses) == [200, 404]
     with Session(engine) as session:
         assert session.scalar(select(func.count(PurchaseOrder.id))) == before + 1
+
+
+class RefusedRequestNodes(QueryNodes):
+    def understand_request(self, state: AgentState) -> dict[str, Any]:
+        return {"request_type": "action", "error": None}
+
+    def prepare_action(self, state: AgentState) -> dict[str, Any]:
+        return {
+            "pending_actions": [],
+            "error": "Action preparation failed: details",
+            "refusal_reason": "I can prepare one kind of change at a time.",
+        }
+
+    def validate_action(self, state: AgentState) -> dict[str, Any]:
+        return ERPGraphNodes.validate_action(self, state)
+
+    def finish_action(self, state: AgentState) -> dict[str, Any]:
+        return ERPGraphNodes.finish_action(self, state)
+
+
+def test_a_request_that_cannot_be_prepared_says_why() -> None:
+    answer = _events(_client(RefusedRequestNodes()).post("/api/ask", json={"question": "x y z"}))[-1]
+
+    assert answer["answer"] == "I can prepare one kind of change at a time."

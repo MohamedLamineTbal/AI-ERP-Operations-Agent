@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import Field
 
@@ -147,10 +148,27 @@ ACTION_PROPOSAL_TOOL_NAMES = {
 }
 
 
-ACTION_PREPARATION_PROMPT = """Select exactly one ERP action proposal tool for
-the user's request. Extract identifiers and quantities exactly as written by the
-user and provide a concise reason. The available tools only construct a pending
-proposal; they never modify the database. Do not answer with prose."""
+ACTION_PREPARATION_PROMPT = """Call one ERP action proposal tool for each record
+the user asks to change, one call at a time: a request about two orders needs two
+calls. Extract identifiers and quantities exactly as written by the user and
+provide a concise reason. The available tools only construct a pending proposal;
+they never modify the database. After each proposal is recorded, call the tool for
+the next record, or reply with the single word DONE once every requested change
+has a proposal."""
+
+MAX_ACTIONS_PER_REQUEST = 10
+
+# A record the request names, such as "order 4" or "orders 4, 5 and 6".
+_NAMED_RECORDS = re.compile(
+    r"\b(?P<kind>order|invoice|product)s?\s*#?\s*"
+    r"(?P<ids>\d+(?!\d|\s*units?\b)(?:\s*(?:,|and|&)\s*#?\s*\d+(?!\d|\s*units?\b))*)",
+    re.IGNORECASE,
+)
+_RECORD_ARGUMENT = {"order": "order_id", "invoice": "invoice_id", "product": "product_id"}
+
+
+class ActionRequestError(ValueError):
+    """A request that can't be prepared as asked; the message is for the user."""
 
 
 def create_pending_action(
@@ -164,70 +182,127 @@ def create_pending_action(
     return validate_pending_action(parse_pending_action(result))
 
 
-def _fallback_action_proposal(question: str, tools: list[BaseTool]) -> PendingAction:
+def _fallback_action_proposals(question: str, tools: list[BaseTool]) -> list[PendingAction]:
     """Parse the two common action forms when model tool calling is unavailable."""
-    cancel_match = re.search(
-        r"\bcancel\s+(?:the\s+)?order\s*#?\s*(?P<order_id>\d+)\b",
-        question,
-        re.IGNORECASE,
-    )
-    if cancel_match:
-        return create_pending_action(
+    proposals = [
+        create_pending_action(
             "cancel_order",
             {
-                "order_id": int(cancel_match.group("order_id")),
+                "order_id": int(match.group("order_id")),
                 "reason": "User requested order cancellation",
             },
             tools,
         )
-
-    purchase_match = re.search(
-        r"\bcreate\s+(?:a\s+)?purchase\s+order\s+for\s+"
-        r"(?P<quantity>\d+)\s+units?\s+(?:of\s+)?product\s*#?\s*"
-        r"(?P<product_id>\d+)\b",
-        question,
-        re.IGNORECASE,
-    )
-    if purchase_match:
-        return create_pending_action(
+        for match in re.finditer(
+            r"\bcancel\s+(?:the\s+)?order\s*#?\s*(?P<order_id>\d+)\b",
+            question,
+            re.IGNORECASE,
+        )
+    ]
+    proposals += [
+        create_pending_action(
             "create_purchase_order",
             {
-                "product_id": int(purchase_match.group("product_id")),
-                "quantity": int(purchase_match.group("quantity")),
+                "product_id": int(match.group("product_id")),
+                "quantity": int(match.group("quantity")),
                 "reason": "User requested inventory replenishment",
             },
             tools,
         )
-
-    raise ValueError(
-        "The model did not produce a valid action proposal, and the request "
-        "did not contain a recognizable supported action with its required IDs."
-    )
-
-
-def prepare_action_proposal(question: str, llm: Any) -> PendingAction:
-    """Create one validated proposal without executing a business action."""
-    tools = get_action_proposal_tools()
-
-    try:
-        proposal_model = llm.bind_tools(
-            tools,
-            tool_choice="required",
-            parallel_tool_calls=False,
+        for match in re.finditer(
+            r"\bcreate\s+(?:a\s+)?purchase\s+order\s+for\s+"
+            r"(?P<quantity>\d+)\s+units?\s+(?:of\s+)?product\s*#?\s*"
+            r"(?P<product_id>\d+)\b",
+            question,
+            re.IGNORECASE,
         )
-        response = proposal_model.invoke(
-            [
-                SystemMessage(content=ACTION_PREPARATION_PROMPT),
-                HumanMessage(content=question),
-            ]
+    ]
+    if not proposals:
+        raise ValueError(
+            "The model did not produce a valid action proposal, and the request "
+            "did not contain a recognizable supported action with its required IDs."
         )
+    return proposals
+
+
+def _named_record_ids(question: str, kind: str) -> set[int]:
+    return {
+        int(record_id)
+        for match in _NAMED_RECORDS.finditer(question)
+        if match.group("kind").lower() == kind
+        for record_id in re.findall(r"\d+", match.group("ids"))
+    }
+
+
+def _check_covers_request(question: str, proposals: list[PendingAction]) -> None:
+    """Refuse a slip that would silently leave out part of what was asked."""
+    if len({proposal.tool_name for proposal in proposals}) > 1:
+        raise ActionRequestError(
+            "I can prepare one kind of change at a time. Ask for each kind separately."
+        )
+    if len(proposals) > MAX_ACTIONS_PER_REQUEST:
+        raise ActionRequestError(
+            f"That's more than {MAX_ACTIONS_PER_REQUEST} changes. Ask for at most "
+            f"{MAX_ACTIONS_PER_REQUEST} at a time."
+        )
+    missing = [
+        f"{kind} {record_id}"
+        for kind, argument in _RECORD_ARGUMENT.items()
+        for record_id in sorted(
+            _named_record_ids(question, kind)
+            - {p.arguments[argument] for p in proposals if argument in p.arguments}
+        )
+    ]
+    if missing:
+        # Also refuses a record named only as context ("because product 7 is
+        # late"): asking to rephrase is better than silently dropping a change.
+        raise ActionRequestError(
+            f"Your request also mentions {', '.join(missing)}, which I couldn't "
+            "prepare a change for, so I haven't prepared any. Ask for each change "
+            "separately, or rephrase the request."
+        )
+
+
+def _model_proposals(question: str, llm: Any, tools: list[BaseTool]) -> list[PendingAction]:
+    # One call per turn: the Groq model returns a single tool call even when
+    # parallel calls are allowed, so each proposal is fed back for the next.
+    messages: list[Any] = [
+        SystemMessage(content=ACTION_PREPARATION_PROMPT),
+        HumanMessage(content=question),
+    ]
+    first = llm.bind_tools(tools, tool_choice="required")
+    following = llm.bind_tools(tools)
+    proposals: list[PendingAction] = []
+    for turn in range(MAX_ACTIONS_PER_REQUEST + 1):
+        response = (first if turn == 0 else following).invoke(messages)
         tool_calls = getattr(response, "tool_calls", [])
-        if len(tool_calls) != 1:
-            raise ValueError("The model must produce exactly one action tool call.")
-        tool_call = tool_calls[0]
-        return create_pending_action(tool_call["name"], tool_call["args"], tools)
+        if not tool_calls:
+            break
+        messages.append(response)
+        for call in tool_calls:
+            proposals.append(create_pending_action(call["name"], call["args"], tools))
+            messages.append(ToolMessage(content="Proposal recorded.", tool_call_id=call["id"]))
+    if not proposals:
+        raise ValueError("The model produced no action tool call.")
+    return proposals
+
+
+def prepare_action_proposals(question: str, llm: Any) -> list[PendingAction]:
+    """Create validated proposals, one per record asked about, without executing.
+
+    Raises ActionRequestError, with a message for the user, rather than return
+    a slip that leaves out part of the request.
+    """
+    tools = get_action_proposal_tools()
+    try:
+        proposals = _model_proposals(question, llm, tools)
     except Exception:
-        return _fallback_action_proposal(question, tools)
+        proposals = _fallback_action_proposals(question, tools)
+    unique = list(
+        {(p.tool_name, json.dumps(p.arguments, sort_keys=True)): p for p in proposals}.values()
+    )
+    _check_covers_request(question, unique)
+    return unique
 
 
 def parse_pending_action(value: Any) -> PendingAction:

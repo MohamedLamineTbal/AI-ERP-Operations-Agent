@@ -523,3 +523,22 @@ def test_bulk_change_refuses_a_cut_off_selection() -> None:
 
     assert result["pending_actions"] == []
     assert "Too many records matched" in result["error"]
+
+
+class SetCancellationClassifierLLM:
+    def with_structured_output(self, schema: Any) -> Any:
+        return self
+
+    def invoke(self, messages: Any) -> Any:
+        return RequestClassification(request_type="query_action", action_tool="cancel_order")
+
+
+def test_a_selection_for_an_action_that_cannot_act_on_sets_is_treated_as_named_records() -> None:
+    nodes = ERPGraphNodes.__new__(ERPGraphNodes)
+    nodes.llm = SetCancellationClassifierLLM()
+
+    result = nodes.understand_request(
+        {"messages": [HumanMessage(content="Cancel order 25 and order 11.")]}
+    )
+
+    assert result["request_type"] == "action"
