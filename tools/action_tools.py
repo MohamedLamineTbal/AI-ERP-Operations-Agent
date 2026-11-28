@@ -12,7 +12,7 @@ from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from database import engine
@@ -99,6 +99,56 @@ def eligible_reminder_invoice_ids(invoice_ids: Iterable[int]) -> set[int]:
         }
 
 
+# Restocking fills a low product up to twice its reorder threshold, counting
+# units already on open purchase orders so a repeated request orders nothing.
+RESTOCK_TARGET_MULTIPLE = 2
+OPEN_PURCHASE_ORDER_STATUSES = ("draft", "ordered")
+# Far above any real order here; stops typos before they reach a slip.
+MAX_PURCHASE_QUANTITY = 100_000
+# First key of the per-product advisory lock that serialises purchase orders.
+_PURCHASE_ORDER_LOCK = 1
+
+
+def is_low_stock(stock_quantity: int, reorder_threshold: int) -> bool:
+    return stock_quantity < reorder_threshold
+
+
+def restock_quantity(stock_quantity: int, reorder_threshold: int, on_order: int) -> int:
+    """Units to order now; 0 when the product isn't low or enough is on order."""
+    if not is_low_stock(stock_quantity, reorder_threshold):
+        return 0
+    target = RESTOCK_TARGET_MULTIPLE * reorder_threshold
+    return max(0, target - stock_quantity - on_order)
+
+
+def _on_order(session: Session, product_ids: Iterable[int]) -> dict[int, int]:
+    rows = session.execute(
+        select(PurchaseOrder.product_id, func.sum(PurchaseOrder.quantity))
+        .where(
+            PurchaseOrder.product_id.in_(set(product_ids)),
+            PurchaseOrder.status.in_(OPEN_PURCHASE_ORDER_STATUSES),
+        )
+        .group_by(PurchaseOrder.product_id)
+    )
+    return {product_id: int(total) for product_id, total in rows}
+
+
+def restock_quantities(product_ids: Iterable[int]) -> dict[int, int]:
+    """Units to order for each listed product that needs restocking now."""
+    product_ids = set(product_ids)
+    with Session(engine) as session:
+        on_order = _on_order(session, product_ids)
+        quantities = {
+            product_id: restock_quantity(stock, threshold, on_order.get(product_id, 0))
+            for product_id, stock, threshold in session.execute(
+                select(
+                    Product.id, Product.stock_quantity, Product.reorder_threshold
+                ).where(Product.id.in_(product_ids))
+            )
+        }
+    return {product_id: units for product_id, units in quantities.items() if units > 0}
+
+
 class BusinessActionError(ValueError):
     """Raised when an action violates an ERP business rule."""
 
@@ -111,7 +161,7 @@ class ActionInput(BaseModel):
 
 class CreatePurchaseOrderInput(ActionInput):
     product_id: int = Field(gt=0)
-    quantity: int = Field(gt=0)
+    quantity: int = Field(gt=0, le=MAX_PURCHASE_QUANTITY)
     reason: str = Field(min_length=3, max_length=500)
 
 
@@ -146,27 +196,45 @@ def create_purchase_order(
     reason: str,
     *,
     _session: Session | None = None,
+    restock: bool = False,
 ) -> dict[str, Any]:
-    """Create a draft purchase order for an existing product."""
+    """Create a draft purchase order for an existing product.
+
+    With restock=True, refuses more units than the product still needs once
+    open purchase orders are counted, so concurrent restocks can't over-order.
+    """
     action = CreatePurchaseOrderInput(
         product_id=product_id, quantity=quantity, reason=reason
     )
 
     if _session is not None:
-        return _create_purchase_order(_session, action)
+        return _create_purchase_order(_session, action, restock)
     with Session(engine) as session, session.begin():
-        return _create_purchase_order(session, action)
+        return _create_purchase_order(session, action, restock)
 
 
 def _create_purchase_order(
-    session: Session, action: CreatePurchaseOrderInput
+    session: Session, action: CreatePurchaseOrderInput, restock: bool
 ) -> dict[str, Any]:
     """Create a purchase order within a caller-managed transaction."""
-    # No row lock: locking needs UPDATE rights on products, which the app login
-    # doesn't have, and the foreign key already keeps the product until commit.
-    product = session.get(Product, action.product_id)
+    # An advisory lock, not FOR UPDATE: row locks need UPDATE rights on
+    # products, which the app login doesn't have. Held until commit.
+    session.execute(
+        select(func.pg_advisory_xact_lock(_PURCHASE_ORDER_LOCK, action.product_id))
+    )
+    product = session.get(Product, action.product_id, populate_existing=True)
     if product is None:
         raise BusinessActionError(f"Product {action.product_id} does not exist.")
+    if restock:
+        on_order = _on_order(session, [product.id]).get(product.id, 0)
+        needed = restock_quantity(
+            product.stock_quantity, product.reorder_threshold, on_order
+        )
+        if action.quantity > needed:
+            raise BusinessActionError(
+                f"Product {product.id} now needs {needed} more units, counting "
+                f"{on_order} already on order. Ask again for an up-to-date restock."
+            )
 
     purchase_order = PurchaseOrder(
         product=product,

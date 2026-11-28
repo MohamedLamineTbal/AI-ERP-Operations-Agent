@@ -77,6 +77,17 @@ class QueryThenActionNodes:
         return ERPGraphNodes.finish_action(self, state)
 
 
+def _close_open_purchase_orders(product_ids: list[int]) -> None:
+    with Session(admin_engine) as session, session.begin():
+        for purchase_order in session.scalars(
+            select(PurchaseOrder).where(
+                PurchaseOrder.product_id.in_(product_ids),
+                PurchaseOrder.status.in_(["draft", "ordered"]),
+            )
+        ):
+            purchase_order.status = "received"
+
+
 def test_restock_matching_products_after_batch_approval() -> None:
     with Session(engine) as session:
         products = list(session.scalars(select(Product).order_by(Product.id).limit(2)))
@@ -94,6 +105,7 @@ def test_restock_matching_products_after_batch_approval() -> None:
             assert first is not None and second is not None
             first.stock_quantity, first.reorder_threshold = 2, 10
             second.stock_quantity, second.reorder_threshold = 3, 8
+        _close_open_purchase_orders(product_ids)
 
         query = f"""
             SELECT id AS product_id, name, stock_quantity, reorder_threshold
@@ -250,6 +262,7 @@ def test_restock_batch_rejection_creates_no_purchase_orders() -> None:
         ORDER BY id
     """
     with Session(engine) as session:
+        _close_open_purchase_orders(list(session.scalars(select(Product.id))))
         before_ids = set(session.scalars(select(PurchaseOrder.id)))
 
     nodes = QueryThenActionNodes("create_purchase_order", query)
@@ -271,6 +284,76 @@ def test_restock_batch_rejection_creates_no_purchase_orders() -> None:
     assert after_ids == before_ids
     assert completed["action_results"] == []
     assert completed["approval_status"] == "rejected"
+
+
+def _low_product_needing(open_draft: int = 0) -> int:
+    """A product with stock 2 and threshold 10, so 18 short of its target."""
+    with Session(admin_engine) as session, session.begin():
+        product = session.scalar(select(Product).order_by(Product.id))
+        product.stock_quantity, product.reorder_threshold = 2, 10
+        product_id = product.id
+    _close_open_purchase_orders([product_id])
+    if open_draft:
+        with Session(admin_engine) as session, session.begin():
+            session.add(
+                PurchaseOrder(
+                    product_id=product_id,
+                    quantity=open_draft,
+                    unit_cost=Decimal("1.00"),
+                    status="draft",
+                    reason="Already on order",
+                )
+            )
+    return product_id
+
+
+def _restock_proposals(query: str) -> tuple[Any, Any, dict[str, Any]]:
+    graph = build_erp_graph(QueryThenActionNodes("create_purchase_order", query))
+    config = create_thread_config(f"restock-{uuid4()}")
+    state = run_erp_graph("Restock all low-stock products.", graph, config)
+    return graph, config, state
+
+
+def test_restocking_twice_orders_nothing_the_second_time() -> None:
+    product_id = _low_product_needing()
+    query = f"SELECT id AS product_id FROM products WHERE id = {product_id}"
+
+    graph, config, state = _restock_proposals(query)
+    approval = get_interrupt_payload(state)
+    assert [a["arguments"]["quantity"] for a in approval["actions"]] == [18]
+    resume_erp_graph(graph, config, approved=True)
+
+    _, _, second = _restock_proposals(query)
+    assert get_interrupt_payload(second) is None
+    assert second["pending_actions"] == []
+    assert "don't need this change" in second["answer"]
+
+
+def test_restock_orders_only_what_open_purchase_orders_do_not_cover() -> None:
+    product_id = _low_product_needing(open_draft=5)
+
+    _, _, state = _restock_proposals(
+        f"SELECT id AS product_id FROM products WHERE id = {product_id}"
+    )
+
+    approval = get_interrupt_payload(state)
+    assert [a["arguments"] for a in approval["actions"]] == [
+        {"product_id": product_id, "quantity": 13}
+    ]
+
+
+def test_restock_proposes_one_order_per_product_even_for_repeated_rows() -> None:
+    product_id = _low_product_needing()
+
+    _, _, state = _restock_proposals(
+        f"SELECT id AS product_id FROM products "
+        f"JOIN unnest(ARRAY[{product_id}, {product_id}, {product_id}]) AS pick(id) USING (id)"
+    )
+
+    approval = get_interrupt_payload(state)
+    assert [a["arguments"] for a in approval["actions"]] == [
+        {"product_id": product_id, "quantity": 18}
+    ]
 
 
 def test_bulk_reminders_skip_ineligible_invoices_the_query_selected() -> None:

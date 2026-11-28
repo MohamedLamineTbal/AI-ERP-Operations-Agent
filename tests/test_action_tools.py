@@ -1,12 +1,14 @@
 """Integration tests for explicit ERP business actions."""
 
+import threading
+import time
 from datetime import date, datetime, timedelta, timezone
 from itertools import product as pairs
 from typing import get_args
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from database import engine
@@ -49,6 +51,62 @@ def test_create_purchase_order() -> None:
             purchase_order = session.get(PurchaseOrder, result["id"])
             if purchase_order is not None:
                 session.delete(purchase_order)
+
+
+def test_create_purchase_order_rejects_quantity_above_the_ceiling() -> None:
+    with pytest.raises(ValidationError, match="less than or equal to 100000"):
+        create_purchase_order(1, 100_001, "Far too many units")
+
+
+def test_concurrent_restocks_of_one_product_do_not_over_order() -> None:
+    with Session(admin_engine) as session, session.begin():
+        product = session.scalar(select(Product).order_by(Product.id))
+        product.stock_quantity, product.reorder_threshold = 2, 10
+        product_id = product.id
+        for purchase_order in session.scalars(
+            select(PurchaseOrder).where(PurchaseOrder.product_id == product_id)
+        ):
+            purchase_order.status = "received"
+
+    outcome: dict[str, str] = {}
+
+    def second_restock() -> None:
+        try:
+            create_purchase_order(product_id, 18, "Second restock", restock=True)
+            outcome["result"] = "created"
+        except BusinessActionError as error:
+            outcome["result"] = str(error)
+
+    with Session(engine) as first, first.begin():
+        create_purchase_order(product_id, 18, "First restock", _session=first, restock=True)
+        racer = threading.Thread(target=second_restock)
+        racer.start()
+        _wait_for_a_blocked_advisory_lock()
+    racer.join(timeout=10)
+
+    assert "needs 0 more units" in outcome["result"]
+    with Session(engine) as session:
+        open_units = session.scalar(
+            select(func.sum(PurchaseOrder.quantity)).where(
+                PurchaseOrder.product_id == product_id,
+                PurchaseOrder.status.in_(["draft", "ordered"]),
+            )
+        )
+    assert open_units == 18
+
+
+def _wait_for_a_blocked_advisory_lock(timeout: float = 10.0) -> None:
+    deadline = time.monotonic() + timeout
+    with admin_engine.connect() as connection:
+        while time.monotonic() < deadline:
+            waiting = connection.scalar(
+                text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
+            )
+            connection.rollback()
+            if waiting:
+                return
+            time.sleep(0.02)
+    raise AssertionError("The second restock never waited for the first one's lock.")
 
 
 def test_create_purchase_order_rejects_nonpositive_quantity() -> None:
