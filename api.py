@@ -79,7 +79,7 @@ def _final_answer(values: dict[str, Any]) -> dict[str, Any]:
     """Describe a finished run without exposing internal errors."""
     if values.get("error"):
         changing = values.get("request_type") in {"action", "query_action"}
-        failed = ACTION_FAILED if changing else QUERY_FAILED
+        failed = values.get("refusal_reason") or (ACTION_FAILED if changing else QUERY_FAILED)
         return {"type": "answer", "answer": failed, "verified": False, "rows": None}
     rows = values.get("sql_result") if values.get("request_type") == "query" else None
     return {

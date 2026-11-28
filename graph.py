@@ -25,10 +25,11 @@ from typing_extensions import Annotated, TypedDict
 from agent import SALES_GUIDANCE, create_groq_model, create_readonly_database
 from database import engine
 from tools.proposal_tools import (
+    ActionRequestError,
     PendingAction,
     create_pending_action,
     get_action_proposal_tools,
-    prepare_action_proposal,
+    prepare_action_proposals,
     validate_pending_action,
 )
 from tools.sql_tools import MAX_RESULT_ROWS, execute_readonly_sql, validate_readonly_sql
@@ -45,6 +46,7 @@ from tools.action_tools import (
 
 
 MAX_SQL_ATTEMPTS = 3
+QUERY_ACTION_TOOLS = ("create_purchase_order", "mark_invoice_reminder_sent")
 MAX_ANSWER_ATTEMPTS = 2
 # The result is sent to the model twice (answer, then check); a small budget keeps one
 # question well inside Groq's per-minute token limit.
@@ -113,8 +115,8 @@ class AgentState(TypedDict, total=False):
     approval_status: Optional[Literal["pending", "approved", "rejected"]]
     action_result: Optional[dict[str, Any]]
     action_results: list[dict[str, Any]]
-    # Set only from BusinessActionError, whose messages are written for people;
-    # "error" may hold internal text and never reaches the browser.
+    # Set only from BusinessActionError or ActionRequestError, whose messages are
+    # written for people; "error" may hold internal text and never reaches the browser.
     refusal_reason: Optional[str]
 
 
@@ -286,9 +288,11 @@ class ERPGraphNodes:
                     SystemMessage(
                         content=(
                             "Classify an ERP request. Use 'query' for inspection only. "
-                            "Use 'action' for one directly identified business record. "
+                            "Use 'action' for changes to business records the user "
+                            "identifies directly, such as by number, one or several. "
                             "Use 'query_action' when records must first be selected from "
-                            "the database before applying an action to the matching set. "
+                            "the database by a condition before applying an action to the "
+                            "matching set. "
                             "Use 'other' for greetings, small talk, and anything not about "
                             "the ERP data. "
                             "For action requests, set action_tool to the matching tool."
@@ -304,8 +308,13 @@ class ERPGraphNodes:
                     "messages": [AIMessage(content=OFF_TOPIC_ANSWER)],
                     "error": None,
                 }
+            request_type = result.request_type
+            if request_type == "query_action" and result.action_tool not in QUERY_ACTION_TOOLS:
+                # Only these tools can act on a selected set; anything else names
+                # its records directly, so it takes the single-record path.
+                request_type = "action"
             return {
-                "request_type": result.request_type,
+                "request_type": request_type,
                 "action_tool": result.action_tool,
                 "error": None,
             }
@@ -500,10 +509,16 @@ class ERPGraphNodes:
         try:
             if state.get("request_type") == "query_action":
                 return self._prepare_query_actions(state)
-            proposal = prepare_action_proposal(
+            proposals = prepare_action_proposals(
                 _question_from_state(state), llm=self.llm
             )
-            return {"pending_actions": [proposal], "error": None}
+            return {"pending_actions": proposals, "error": None}
+        except ActionRequestError as error:
+            return {
+                "pending_actions": [],
+                "error": f"Action preparation failed: {error}",
+                "refusal_reason": str(error),
+            }
         except Exception as error:
             return {"pending_actions": [], "error": f"Action preparation failed: {error}"}
 
