@@ -14,10 +14,23 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    Text,
     UniqueConstraint,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+# The business data. Only these are visible to model-written SQL.
+ERP_TABLES = (
+    "customers",
+    "products",
+    "orders",
+    "order_items",
+    "invoices",
+    "purchase_orders",
+)
 
 
 class Base(DeclarativeBase):
@@ -182,3 +195,16 @@ class PurchaseOrder(Base):
     )
 
     product: Mapped[Product] = relationship(back_populates="purchase_orders")
+
+
+class PendingApproval(Base):
+    """A change waiting for a person's decision; its graph thread has the details."""
+
+    __tablename__ = "pending_approvals"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

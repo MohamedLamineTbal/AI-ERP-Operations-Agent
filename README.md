@@ -112,7 +112,7 @@ REVOKE
 
 The database enforces this too. Model-generated SQL runs as a separate login, `erp_readonly`, that can only `SELECT` from the six ERP tables. It has no superuser rights, so it cannot read server files, other tables, or database settings, even if a query gets past the keyword checks.
 
-The rest of the app runs as `erp_app`, which can read the ERP tables and make only the writes the business tools make: add purchase orders, change an order's status, and record invoice reminders. It cannot delete rows, change the schema, or manage logins, and the app refuses to start if its login could.
+The rest of the app runs as `erp_app`, which can read the ERP tables and make only the writes the business tools make: add purchase orders, change an order's status, and record invoice reminders. It cannot delete business records, change the schema, or manage logins, and the app refuses to start if its login could. Besides the ERP tables, it keeps the changes waiting for approval and the assistant's paused state in their own tables, so a waiting change survives a restart; model-generated SQL cannot read those.
 
 Database modifications must instead go through explicitly defined and validated business tools.
 

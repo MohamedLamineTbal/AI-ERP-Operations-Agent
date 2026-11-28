@@ -1,19 +1,19 @@
 """HTTP API tests: streamed answers, approvals, and records."""
 
 import json
-from typing import Any
+from typing import Any, Callable, Iterator
 
 import pytest
 
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from api import QUERY_FAILED, create_app
-from database import engine
+from api import APPROVAL_TTL, QUERY_FAILED, create_app
+from database import create_checkpointer, engine
 from graph import AgentState, ERPGraphNodes, build_erp_graph
-from models import Product, PurchaseOrder
+from models import PendingApproval, Product, PurchaseOrder
 from seed import create_admin_engine
 from tools.proposal_tools import PendingAction
 
@@ -260,3 +260,99 @@ def test_records_mark_products_at_their_threshold_as_low(stock: int, low: bool) 
     products = _client(QueryNodes()).get("/api/records").json()["products"]
 
     assert next(p for p in products if p["id"] == product_id)["low"] is low
+
+
+@pytest.fixture
+def postgres_client() -> Iterator[Callable[[Any], TestClient]]:
+    """Clients whose graphs keep checkpoints in PostgreSQL, like the real server."""
+    savers = []
+
+    def make(nodes: Any) -> TestClient:
+        savers.append(create_checkpointer())
+        graph = build_erp_graph(nodes, checkpointer=savers[-1])
+        client = TestClient(
+            create_app(graph, access_key=ACCESS_KEY, allowed_hosts=["testserver"])
+        )
+        assert client.post("/api/session", json={"key": ACCESS_KEY}).status_code == 200
+        return client
+
+    yield make
+    for saver in savers:
+        saver.conn.close()
+
+
+def _checkpointed_threads(thread_ids: list[str]) -> int:
+    with admin_engine.connect() as connection:
+        return connection.scalar(
+            text("SELECT count(*) FROM checkpoints WHERE thread_id = ANY(:ids)"),
+            {"ids": thread_ids},
+        )
+
+
+def test_a_change_prepared_by_one_server_can_be_approved_by_another(
+    postgres_client: Callable[[Any], TestClient],
+) -> None:
+    product = _first_product()
+    approval = _events(
+        postgres_client(PurchaseOrderNodes(product.id)).post(
+            "/api/ask", json={"question": "Order 3."}
+        )
+    )[-1]
+
+    restarted = postgres_client(PurchaseOrderNodes(product.id))
+    assert [item["id"] for item in restarted.get("/api/approvals").json()] == [approval["id"]]
+    decision = restarted.post(f"/api/approvals/{approval['id']}", json={"approved": True}).json()
+
+    assert decision["applied"] is True
+    with Session(engine) as session:
+        assert session.get(PurchaseOrder, decision["results"][0]["id"]).quantity == 3
+    assert _checkpointed_threads([approval["id"]]) == 0
+
+
+def test_an_expired_change_is_refused_and_shown_as_expired() -> None:
+    client = _client(PurchaseOrderNodes(_first_product().id))
+    approval = _events(client.post("/api/ask", json={"question": "Order 3."}))[-1]
+    assert approval["expired"] is False
+    with Session(admin_engine) as session, session.begin():
+        session.get(PendingApproval, approval["id"]).created_at -= APPROVAL_TTL
+    with Session(engine) as session:
+        before = session.scalar(select(func.count(PurchaseOrder.id)))
+
+    assert client.get("/api/approvals").json()[0]["expired"] is True
+    response = client.post(f"/api/approvals/{approval['id']}", json={"approved": True})
+
+    assert response.status_code == 410
+    assert client.get("/api/approvals").json() == []
+    with Session(engine) as session:
+        assert session.scalar(select(func.count(PurchaseOrder.id))) == before
+
+
+def test_a_purchase_order_is_not_created_if_its_cost_changed_since_approval(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    product = _first_product()
+    client = _client(PurchaseOrderNodes(product.id))
+    approval = _events(client.post("/api/ask", json={"question": "Order 3."}))[-1]
+    with Session(admin_engine) as session, session.begin():
+        session.get(Product, product.id).unit_cost = product.unit_cost + 1
+    with Session(engine) as session:
+        before = session.scalar(select(func.count(PurchaseOrder.id)))
+
+    decision = client.post(f"/api/approvals/{approval['id']}", json={"approved": True}).json()
+
+    assert decision["applied"] is False
+    assert f"changed from {product.unit_cost} to {product.unit_cost + 1}" in caplog.text
+    with Session(engine) as session:
+        assert session.scalar(select(func.count(PurchaseOrder.id))) == before
+
+
+def test_finished_runs_leave_no_checkpoints_behind(
+    postgres_client: Callable[[Any], TestClient],
+) -> None:
+    client = postgres_client(QueryNodes())
+    for _ in range(5):
+        client.post("/api/ask", json={"question": "How many customers?"})
+    with admin_engine.connect() as connection:
+        threads = list(connection.scalars(text("SELECT DISTINCT thread_id FROM checkpoints")))
+
+    assert threads == []
