@@ -13,6 +13,7 @@ from langchain_community.utilities import SQLDatabase
 from langchain_groq import ChatGroq
 
 from database import readonly_engine
+from models import ERP_TABLES
 from tools.sql_tools import (
     ReadOnlySQLExecutionError,
     ReadOnlySQLValidationError,
@@ -26,14 +27,6 @@ from tools.proposal_tools import (
 )
 
 
-ERP_TABLES = [
-    "customers",
-    "products",
-    "orders",
-    "order_items",
-    "invoices",
-    "purchase_orders",
-]
 
 SALES_GUIDANCE = (
     "products.price is the selling price and products.unit_cost is the supplier "
@@ -137,7 +130,7 @@ def create_readonly_database() -> ReadOnlySQLDatabase:
     return ReadOnlySQLDatabase(
         readonly_engine,
         schema="public",
-        include_tables=ERP_TABLES,
+        include_tables=list(ERP_TABLES),
         # No sample rows: they send customer records to the model on every question,
         # and the schema's CHECK constraints already list every allowed status.
         sample_rows_in_table_info=0,

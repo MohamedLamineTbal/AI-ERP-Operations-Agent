@@ -1,4 +1,4 @@
-"""Create the ERP tables and the app's two logins, and fill an empty database with sample data."""
+"""Create the ERP and app-state tables and the app's two logins, and fill an empty database with sample data."""
 
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -9,8 +9,12 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from langgraph.checkpoint.postgres import PostgresSaver
+
 from config import DATABASE_ADMIN_URL, DATABASE_URL, READONLY_DATABASE_URL
+from database import CHECKPOINT_TABLES, psycopg_conninfo
 from models import (
+    ERP_TABLES,
     Base,
     Customer,
     Invoice,
@@ -136,8 +140,9 @@ def grant_logins(connection: Connection) -> None:
     """Create or update the two logins the running app uses.
 
     The read-only login may only SELECT the ERP tables. The app login may also
-    make exactly the writes the business actions make, and nothing else: no
-    deletes, no schema changes, no roles.
+    make exactly the writes the business actions make, and keep its own
+    approval and graph-checkpoint rows; no other deletes, no schema changes,
+    no roles.
     """
     usernames = [
         make_url(url).username
@@ -149,7 +154,8 @@ def grant_logins(connection: Connection) -> None:
             "each use a different login."
         )
     _, app, readonly = usernames
-    tables = [table.name for table in Base.metadata.sorted_tables]
+    tables = list(ERP_TABLES)
+    app_state_tables = ["pending_approvals", *CHECKPOINT_TABLES]
     sequence = connection.scalar(
         text("SELECT pg_get_serial_sequence('purchase_orders', 'id')")
     )
@@ -165,6 +171,10 @@ def grant_logins(connection: Connection) -> None:
             ("GRANT USAGE ON SEQUENCE %s TO %I", [sequence, app]),
             ("GRANT UPDATE (status, cancellation_reason) ON orders TO %I", [app]),
             ("GRANT UPDATE (status, reminder_sent_at) ON invoices TO %I", [app]),
+            *[
+                ("GRANT SELECT, INSERT, UPDATE, DELETE ON %I TO %I", [table, app])
+                for table in app_state_tables
+            ],
         ],
     )
 
@@ -173,6 +183,8 @@ def seed_database() -> None:
     """Create the schema and logins, and seed once when the ERP tables are empty."""
     engine = create_admin_engine()
     Base.metadata.create_all(engine)
+    with PostgresSaver.from_conn_string(psycopg_conninfo(DATABASE_ADMIN_URL)) as saver:
+        saver.setup()
     with engine.begin() as connection:
         grant_logins(connection)
 

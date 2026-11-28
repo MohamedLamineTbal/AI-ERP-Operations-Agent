@@ -147,6 +147,8 @@ def test_malformed_sql_is_reported() -> None:
         "SELECT pg_read_file('/etc/hosts')",
         "SELECT * FROM pg_ls_dir('.')",
         "SELECT rolname FROM pg_authid",
+        "SELECT * FROM pending_approvals",
+        "SELECT * FROM checkpoints",
         "SELECT query_to_xml('SELECT pg_read_file(''/etc/hosts'')', true, false, '')",
     ],
 )

@@ -25,7 +25,7 @@
   }
   async function fetchJSON(url, options = {}) {
     const res = await fetch(url, { headers: { "Content-Type": "application/json" }, ...options });
-    if (!res.ok) throw new Error(await errorText(res));
+    if (!res.ok) throw Object.assign(new Error(await errorText(res)), { status: res.status });
     return res.json();
   }
 
@@ -293,18 +293,42 @@
     pending.push(entry);
     renderPending();
 
+    let expiry = null;
+    let decided = false;
+    function expire() {
+      if (decided) return;
+      decided = true;
+      clearTimeout(expiry);
+      pending.splice(pending.indexOf(entry), 1);
+      renderPending();
+      actionsRow.remove();
+      problem.hidden = true;
+      state.textContent = "Expired";
+      const stamp = el("div", "stamp stop", "EXPIRED");
+      stamp.setAttribute("aria-hidden", "true");
+      s.appendChild(stamp);
+      const out = el("div", "outcome");
+      out.appendChild(el("p", "fail", "This change expired before it was approved, so its numbers may be out of date. Nothing was changed."));
+      out.appendChild(reviseForm(item.question));
+      s.appendChild(out);
+    }
+
     async function settle(approved) {
+      if (decided) return;
       approve.disabled = reject.disabled = true;
       problem.hidden = true;
       let res;
       try {
         res = await fetchJSON(`/api/approvals/${encodeURIComponent(item.id)}`, { method: "POST", body: JSON.stringify({ approved }) });
       } catch (e) {
+        if (e.status === 410) return expire();
         approve.disabled = reject.disabled = false;
         problem.textContent = e.message === "Something went wrong." ? "Couldn't reach the server. Try again." : e.message;
         problem.hidden = false;
         return;
       }
+      decided = true;
+      clearTimeout(expiry);
       pending.splice(pending.indexOf(entry), 1);
       renderPending();
       actionsRow.remove();
@@ -332,6 +356,8 @@
     }
     approve.addEventListener("click", () => settle(true));
     reject.addEventListener("click", () => settle(false));
+    if (item.expired) expire();
+    else expiry = setTimeout(expire, Date.parse(item.expiresAt) - Date.now());
     return s;
   }
 

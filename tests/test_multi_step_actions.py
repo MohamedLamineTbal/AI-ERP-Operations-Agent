@@ -330,6 +330,21 @@ def test_restocking_twice_orders_nothing_the_second_time() -> None:
     assert "don't need this change" in second["answer"]
 
 
+def test_a_restock_is_not_applied_if_stock_changed_since_the_slip() -> None:
+    product_id = _low_product_needing()
+    graph, config, state = _restock_proposals(
+        f"SELECT id AS product_id FROM products WHERE id = {product_id}"
+    )
+    assert [a["arguments"]["quantity"] for a in get_interrupt_payload(state)["actions"]] == [18]
+    with Session(admin_engine) as session, session.begin():
+        session.get(Product, product_id).stock_quantity = 6
+
+    completed = resume_erp_graph(graph, config, approved=True)
+
+    assert completed["action_results"] == []
+    assert "now needs 14 more units, not 18" in completed["error"]
+
+
 def test_restock_orders_only_what_open_purchase_orders_do_not_cover() -> None:
     product_id = _low_product_needing(open_draft=5)
 

@@ -7,7 +7,7 @@ import json
 import logging
 import secrets
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterator, Optional
 
 from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Response
@@ -15,11 +15,11 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, selectinload
 
 from config import ACCESS_KEY, BASE_DIR
-from database import check_app_login, engine
+from database import check_app_login, create_checkpointer, engine
 from graph import (
     build_erp_graph,
     configure_outcome_log,
@@ -27,7 +27,7 @@ from graph import (
     initial_state,
     resume_erp_graph,
 )
-from models import Customer, Invoice, Order, Product, PurchaseOrder
+from models import Customer, Invoice, Order, PendingApproval, Product, PurchaseOrder
 from tools.action_tools import (
     cancel_blocker,
     is_low_stock,
@@ -181,6 +181,24 @@ def _records(session: Session) -> dict[str, list[dict[str, Any]]]:
     }
 
 
+# Long enough to read a slip; short enough that its numbers are still current.
+APPROVAL_TTL = timedelta(minutes=30)
+
+
+def _expired(created_at: datetime) -> bool:
+    return datetime.now(timezone.utc) >= created_at + APPROVAL_TTL
+
+
+def _approval_view(row: PendingApproval) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "question": row.question,
+        "approval": row.payload,
+        "expiresAt": (row.created_at + APPROVAL_TTL).isoformat(),
+        "expired": _expired(row.created_at),
+    }
+
+
 def create_app(
     graph: Optional[Any] = None,
     *,
@@ -210,16 +228,19 @@ def create_app(
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
     api = APIRouter(prefix="/api", dependencies=[Depends(require_session)])
     compiled = {"graph": graph}
-    pending: dict[str, dict[str, Any]] = {}
 
     def agent() -> Any:
         if compiled["graph"] is None:
             try:
-                compiled["graph"] = build_erp_graph()
+                compiled["graph"] = build_erp_graph(checkpointer=create_checkpointer())
             except RuntimeError as error:
                 logger.error("Agent unavailable: %s", error)
                 raise HTTPException(503, "The assistant is not available right now.")
         return compiled["graph"]
+
+    def forget(application: Any, thread_id: str) -> None:
+        # A finished run's state is never read again; keeping it only grows storage.
+        application.checkpointer.delete_thread(thread_id)
 
     @app.post("/api/session")
     def open_session(request: SessionRequest, response: Response) -> dict[str, bool]:
@@ -241,7 +262,11 @@ def create_app(
 
     @api.get("/approvals")
     def approvals() -> list[dict[str, Any]]:
-        return list(pending.values())
+        with Session(engine) as session:
+            rows = session.scalars(
+                select(PendingApproval).order_by(PendingApproval.created_at)
+            )
+            return [_approval_view(row) for row in rows]
 
     @api.post("/ask")
     def ask(request: AskRequest) -> StreamingResponse:
@@ -267,14 +292,20 @@ def create_app(
                             last_label = label
                             yield _line({"type": "step", "label": label})
                 if approval is not None:
-                    pending[thread_id] = {
-                        "id": thread_id,
-                        "question": request.question.strip(),
-                        "approval": approval,
-                    }
-                    yield _line({"type": "approval", **pending[thread_id]})
+                    with Session(engine) as session, session.begin():
+                        row = PendingApproval(
+                            id=thread_id,
+                            question=request.question.strip(),
+                            payload=approval,
+                        )
+                        session.add(row)
+                        session.flush()
+                        view = _approval_view(row)
+                    yield _line({"type": "approval", **view})
                 else:
-                    yield _line(_final_answer(application.get_state(config).values))
+                    values = application.get_state(config).values
+                    forget(application, thread_id)
+                    yield _line(_final_answer(values))
             except Exception:
                 logger.exception("Request failed: %s", request.question)
                 yield _line({"type": "error", "message": "Something went wrong. Nothing was changed."})
@@ -283,12 +314,23 @@ def create_app(
 
     @api.post("/approvals/{approval_id}")
     def decide(approval_id: str, decision: Decision) -> dict[str, Any]:
-        if approval_id not in pending:
+        # Deleting the row is the claim: only one request, in any worker, gets it.
+        with Session(engine) as session, session.begin():
+            created_at = session.scalar(
+                delete(PendingApproval)
+                .where(PendingApproval.id == approval_id)
+                .returning(PendingApproval.created_at)
+            )
+        if created_at is None:
             raise HTTPException(404, "No change with that id is waiting for approval.")
-        pending.pop(approval_id)
+        application = agent()
+        if _expired(created_at):
+            forget(application, approval_id)
+            raise HTTPException(410, "This change expired. Ask again for an up-to-date one.")
         values = resume_erp_graph(
-            agent(), create_thread_config(approval_id), decision.approved
+            application, create_thread_config(approval_id), decision.approved
         )
+        forget(application, approval_id)
         applied = values.get("approval_status") == "approved" and not values.get("error")
         if values.get("error"):
             logger.warning("Change not applied: %s", values["error"])

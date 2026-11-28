@@ -95,7 +95,9 @@ reason for one transaction: "so a batch succeeds or fails as a whole".
 
 - The approval step must not read the database, because LangGraph re-runs that node from the start when it resumes
   (recorded in AGENTS.md). Pricing and validation happen in the step before it.
-- Waiting approvals and graph state live in memory: they are lost on restart and don't work across processes (#8).
+- Since #8, the web app keeps waiting approvals and graph state in PostgreSQL, so they survive restarts and work across
+  processes. A slip expires after 30 minutes, and execution re-checks purchase-order cost and restock quantity
+  against what was approved, refusing if they moved. Finished runs' graph state is deleted.
 - Approval is the last line of defense, so a misleading slip becomes an approval risk (#7, #15).
 
 ## ADR-0004: Orchestrate with an explicit LangGraph state graph
@@ -329,4 +331,5 @@ files, change roles and drop the database. ADR-0002 had shown how quickly "it on
   needs a matching grant in the seed script.
 - Creating a purchase order no longer locks the product row; the foreign key keeps the product in place until commit.
 - Setup needs a third URL and a seed run, a breaking change for existing installs.
-- Tests arrange data as the admin login, because the app login cannot delete rows.
+- Tests arrange data as the admin login, because the app login cannot delete ERP rows. Since #8 it can delete its own
+  pending-approval and graph-checkpoint rows, which are not business data.

@@ -199,24 +199,30 @@ def create_purchase_order(
     *,
     _session: Session | None = None,
     restock: bool = False,
+    approved_unit_cost: Decimal | None = None,
 ) -> dict[str, Any]:
     """Create a draft purchase order for an existing product.
 
-    With restock=True, refuses more units than the product still needs once
-    open purchase orders are counted, so concurrent restocks can't over-order.
+    With restock=True, refuses unless the product still needs exactly this
+    many units once open purchase orders are counted, so a stale or concurrent
+    restock can't order the wrong amount. With approved_unit_cost, refuses if
+    the supplier cost has changed since the approver saw it.
     """
     action = CreatePurchaseOrderInput(
         product_id=product_id, quantity=quantity, reason=reason
     )
 
     if _session is not None:
-        return _create_purchase_order(_session, action, restock)
+        return _create_purchase_order(_session, action, restock, approved_unit_cost)
     with Session(engine) as session, session.begin():
-        return _create_purchase_order(session, action, restock)
+        return _create_purchase_order(session, action, restock, approved_unit_cost)
 
 
 def _create_purchase_order(
-    session: Session, action: CreatePurchaseOrderInput, restock: bool
+    session: Session,
+    action: CreatePurchaseOrderInput,
+    restock: bool,
+    approved_unit_cost: Decimal | None,
 ) -> dict[str, Any]:
     """Create a purchase order within a caller-managed transaction."""
     # An advisory lock, not FOR UPDATE: row locks need UPDATE rights on
@@ -232,11 +238,18 @@ def _create_purchase_order(
         needed = restock_quantity(
             product.stock_quantity, product.reorder_threshold, on_order
         )
-        if action.quantity > needed:
+        if action.quantity != needed:
             raise BusinessActionError(
-                f"Product {product.id} now needs {needed} more units, counting "
-                f"{on_order} already on order. Ask again for an up-to-date restock."
+                f"Product {product.id} now needs {needed} more units, not "
+                f"{action.quantity}, counting {on_order} already on order. Ask again "
+                "for an up-to-date restock."
             )
+    if approved_unit_cost is not None and product.unit_cost != approved_unit_cost:
+        raise BusinessActionError(
+            f"The unit cost of product {product.id} changed from {approved_unit_cost} "
+            f"to {product.unit_cost} since this was prepared. Ask again for an "
+            "up-to-date purchase order."
+        )
 
     purchase_order = PurchaseOrder(
         product=product,

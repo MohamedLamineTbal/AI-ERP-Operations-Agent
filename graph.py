@@ -217,17 +217,23 @@ def total_cost(costs: list[Optional[ActionCost]]) -> Optional[str]:
 
 
 def _execute_business_action(
-    proposal: PendingAction, session: Session, *, restock: bool = False
+    proposal: PendingAction,
+    session: Session,
+    *,
+    restock: bool = False,
+    cost: Optional[ActionCost] = None,
 ) -> dict[str, Any]:
     """Execute one already-approved and validated business action."""
     arguments = proposal.arguments
     if proposal.tool_name == "create_purchase_order":
+        approved = cost and cost.get("unit_cost")
         return create_purchase_order(
             product_id=arguments["product_id"],
             quantity=arguments["quantity"],
             reason=proposal.reason,
             _session=session,
             restock=restock,
+            approved_unit_cost=Decimal(approved) if approved else None,
         )
     if proposal.tool_name == "cancel_order":
         return cancel_order(
@@ -620,10 +626,13 @@ class ERPGraphNodes:
                 for proposal in state["pending_actions"]
             ]
             restock = state.get("request_type") == "query_action"
+            costs = state.get("action_costs") or [None] * len(proposals)
             with Session(engine) as session, session.begin():
                 results = [
-                    _execute_business_action(proposal, session, restock=restock)
-                    for proposal in proposals
+                    _execute_business_action(
+                        proposal, session, restock=restock, cost=cost
+                    )
+                    for proposal, cost in zip(proposals, costs)
                 ]
             return {
                 "action_results": results,
