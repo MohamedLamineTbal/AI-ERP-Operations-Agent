@@ -131,20 +131,26 @@ steps report errors through state rather than exceptions, is not recorded.
 **Context.** Requests like "restock all low-stock products" or "remind all overdue invoices" apply one action to a set
 of records that must first be found.
 
-**Decision.** These requests take a query-then-action path. The model writes the selecting SQL, which must return
-specific columns, and code turns each selected row into a proposal without a model call. Restock quantity follows a
-fixed rule: top the product up to twice its reorder threshold. A regex check sends the supported phrasings down this
-path before the model classifier runs. Only purchase orders and invoice reminders support it.
+**Decision.** These requests take a query-then-action path. The model writes the selecting SQL, and code turns the
+selection into proposals without a model call. A regex check sends the supported phrasings down this path before the
+model classifier runs. Only purchase orders and invoice reminders support it.
+
+*Amended by #10 and #11:* the model's rows only nominate records. Code takes the distinct ids, re-reads them from the
+database, and applies the action layer's own rules: reminder eligibility, and for restocking, a quantity that tops the
+product up to twice its reorder threshold counting units already on open purchase orders. When a restock runs, it
+re-checks that quantity under a per-product lock.
 
 **Rationale.** Partly recorded. The code describes the result as "deterministic proposals" built from the selected rows.
 Why proposals are built in code rather than by the model, why the regex check runs before the classifier, and where
-the "twice the threshold" rule comes from are not recorded.
+the "twice the threshold" rule comes from are not recorded. The amendment comes from the audit issues #10 and #11:
+model-written SQL had been trusted for eligibility, duplicate rows became duplicate orders, and repeating a restock
+ordered everything again.
 
 **Consequences.**
 
 - Quantities and proposal contents can be tested without a model.
-- The set is only as correct as the model's SQL. Eligibility rules that live only in the prompt are not enforced
-  (#10, #11).
+- The model's SQL can still miss records it should have selected, but it can no longer add ineligible ones, repeat
+  them, or set quantities.
 - The regex check doesn't understand negation or questions (#7).
 - These requests skip answer verification ([ADR-0006](#adr-0006-the-model-checks-its-own-answers-before-replying)),
   because a person reviews every row on the slip (recorded in the commit that added verification).

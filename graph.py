@@ -38,6 +38,7 @@ from tools.action_tools import (
     eligible_reminder_invoice_ids,
     get_unit_costs,
     mark_invoice_reminder_sent,
+    restock_quantities,
     update_order_status,
 )
 
@@ -216,7 +217,7 @@ def total_cost(costs: list[Optional[ActionCost]]) -> Optional[str]:
 
 
 def _execute_business_action(
-    proposal: PendingAction, session: Session
+    proposal: PendingAction, session: Session, *, restock: bool = False
 ) -> dict[str, Any]:
     """Execute one already-approved and validated business action."""
     arguments = proposal.arguments
@@ -226,6 +227,7 @@ def _execute_business_action(
             quantity=arguments["quantity"],
             reason=proposal.reason,
             _session=session,
+            restock=restock,
         )
     if proposal.tool_name == "cancel_order":
         return cancel_order(
@@ -508,20 +510,18 @@ class ERPGraphNodes:
 
         proposals = []
         if action_tool == "create_purchase_order":
-            for row in rows:
-                product_id = int(row["product_id"])
-                stock_quantity = int(row["stock_quantity"])
-                reorder_threshold = int(row["reorder_threshold"])
-                if stock_quantity >= reorder_threshold:
+            # The model's SQL only nominates products; the database decides.
+            selected = [int(row["product_id"]) for row in rows]
+            quantities = restock_quantities(selected)
+            for product_id in dict.fromkeys(selected):
+                if product_id not in quantities:
                     continue
-                target_stock = reorder_threshold * 2
-                quantity = max(1, target_stock - stock_quantity)
                 proposals.append(
                     create_pending_action(
                         "create_purchase_order",
                         {
                             "product_id": product_id,
-                            "quantity": quantity,
+                            "quantity": quantities[product_id],
                             "reason": "Automatic low-stock replenishment",
                         },
                         tools,
@@ -619,9 +619,10 @@ class ERPGraphNodes:
                 validate_pending_action(proposal)
                 for proposal in state["pending_actions"]
             ]
+            restock = state.get("request_type") == "query_action"
             with Session(engine) as session, session.begin():
                 results = [
-                    _execute_business_action(proposal, session)
+                    _execute_business_action(proposal, session, restock=restock)
                     for proposal in proposals
                 ]
             return {
@@ -640,6 +641,12 @@ class ERPGraphNodes:
         """Report approval, rejection, validation failure, or execution failure."""
         if state.get("error"):
             answer = state["error"]
+        elif not state.get("pending_actions") and state.get("sql_result"):
+            answer = (
+                "The matching records don't need this change right now, so no "
+                "actions were proposed. For example, enough stock is already on "
+                "order, or a reminder is already on record."
+            )
         elif not state.get("pending_actions"):
             answer = "No matching records were found, so no actions were proposed."
         elif state.get("approval_status") == "rejected":
