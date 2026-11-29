@@ -276,11 +276,17 @@ def _check_covers_request(question: str, proposals: list[PendingAction]) -> None
         )
 
 
+def model_error_code(error: Exception) -> str | None:
+    """The provider's code from an OpenAI-style error body, if it sent one."""
+    body = getattr(error, "body", None)
+    details = body.get("error") if isinstance(body, dict) else None
+    return details.get("code") if isinstance(details, dict) else None
+
+
 def _declined_tool_call(error: Exception) -> bool:
     # With a tool call required, Groq rejects a prose answer as a 400 whose
     # OpenAI-style body has code "tool_use_failed"; that's a bad answer, not an outage.
-    body = getattr(error, "body", None)
-    return isinstance(body, dict) and (body.get("error") or {}).get("code") == "tool_use_failed"
+    return model_error_code(error) == "tool_use_failed"
 
 
 def _model_proposals(question: str, llm: Any, tools: list[BaseTool]) -> list[PendingAction]:

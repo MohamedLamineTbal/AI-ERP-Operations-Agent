@@ -1,6 +1,7 @@
 """Routing tests for the ERP LangGraph StateGraph."""
 
 from decimal import Decimal
+import json
 from typing import Any
 
 import pytest
@@ -8,6 +9,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.messages import HumanMessage
 
 from graph import (
+    record_outcome,
     MAX_SQL_ATTEMPTS,
     MODEL_RESULT_CHARS,
     OFF_TOPIC_ANSWER,
@@ -28,13 +30,8 @@ from tools.sql_tools import validate_readonly_sql
 
 
 class UnexpectedLLM:
-    def with_structured_output(self, schema: Any) -> Any:
+    def with_structured_output(self, schema: Any, **kwargs: Any) -> Any:
         raise AssertionError("Known query-then-action intents should be deterministic")
-
-
-class BrokenStructuredOutputLLM:
-    def with_structured_output(self, schema: Any) -> Any:
-        raise RuntimeError("structured output unavailable")
 
 
 class BrokenInvokeLLM:
@@ -69,21 +66,69 @@ def test_bulk_business_requests_require_query_then_action(
     }
 
 
-def test_request_classification_setup_failure_becomes_graph_error() -> None:
-    nodes = ERPGraphNodes.__new__(ERPGraphNodes)
-    nodes.llm = BrokenStructuredOutputLLM()
+class FlakyClassifierLLM:
+    """Fails like Groq's rejected tool call, a set number of times."""
 
-    result = nodes.understand_request(
-        {"messages": [HumanMessage(content="Show recent orders.")]}
+    def __init__(self, failures: int) -> None:
+        self.failures = failures
+
+    def with_structured_output(self, schema: Any, **kwargs: Any) -> Any:
+        return self
+
+    def invoke(self, messages: Any) -> Any:
+        if self.failures:
+            self.failures -= 1
+            error = RuntimeError("private prompt text")
+            error.body = {"error": {"code": "tool_use_failed"}}
+            raise error
+        return RequestClassification(request_type="action", action_tool="cancel_order")
+
+
+@pytest.mark.parametrize(
+    "failures, request_type", [(0, "action"), (1, "action"), (2, "query"), (99, "query")]
+)
+def test_classification_is_retried_once_then_treated_as_a_read_only_query(
+    failures: int, request_type: str
+) -> None:
+    nodes = ERPGraphNodes.__new__(ERPGraphNodes)
+    nodes.llm = FlakyClassifierLLM(failures)
+
+    result = nodes.understand_request({"messages": [HumanMessage(content="Cancel order 4.")]})
+
+    assert result["request_type"] == request_type
+    assert result["error"] is None
+    assert result["classification_errors"] == ["RuntimeError:tool_use_failed"] * min(failures, 2)
+
+
+def test_classification_failures_are_logged_without_the_error_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO", logger="erp_agent")
+
+    record_outcome(
+        {
+            "messages": [HumanMessage(content="Cancel order 4.")],
+            **ERPGraphNodes.understand_request(
+                _nodes_with(FlakyClassifierLLM(2)),
+                {"messages": [HumanMessage(content="Cancel order 4.")]},
+            ),
+        }
     )
 
-    assert result == {
-        "error": "Request classification failed: structured output unavailable"
-    }
+    assert json.loads(caplog.messages[-1])["classification_errors"] == [
+        "RuntimeError:tool_use_failed"
+    ] * 2
+    assert "private prompt text" not in caplog.text
+
+
+def _nodes_with(llm: Any) -> ERPGraphNodes:
+    nodes = ERPGraphNodes.__new__(ERPGraphNodes)
+    nodes.llm = llm
+    return nodes
 
 
 class OffTopicClassifierLLM:
-    def with_structured_output(self, schema: Any) -> Any:
+    def with_structured_output(self, schema: Any, **kwargs: Any) -> Any:
         return self
 
     def invoke(self, messages: Any) -> Any:
@@ -361,7 +406,7 @@ class ScriptedReviewer:
     def __init__(self, reviews: list[Any]) -> None:
         self.reviews = reviews
 
-    def with_structured_output(self, schema: Any) -> "ScriptedReviewer":
+    def with_structured_output(self, schema: Any, **kwargs: Any) -> "ScriptedReviewer":
         return self
 
     def invoke(self, messages: Any) -> AnswerReview:
@@ -528,7 +573,7 @@ def test_bulk_change_refuses_a_cut_off_selection() -> None:
 
 
 class SetCancellationClassifierLLM:
-    def with_structured_output(self, schema: Any) -> Any:
+    def with_structured_output(self, schema: Any, **kwargs: Any) -> Any:
         return self
 
     def invoke(self, messages: Any) -> Any:
@@ -550,7 +595,7 @@ class QueryClassifierLLM:
     def __init__(self) -> None:
         self.consulted = False
 
-    def with_structured_output(self, schema: Any) -> Any:
+    def with_structured_output(self, schema: Any, **kwargs: Any) -> Any:
         return self
 
     def invoke(self, messages: Any) -> Any:
