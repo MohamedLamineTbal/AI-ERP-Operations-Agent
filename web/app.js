@@ -322,8 +322,10 @@
         res = await fetchJSON(`/api/approvals/${encodeURIComponent(item.id)}`, { method: "POST", body: JSON.stringify({ approved }) });
       } catch (e) {
         if (e.status === 410) return expire();
+        // The outcome is unknown, so a timer must not claim that nothing changed.
+        clearTimeout(expiry);
         approve.disabled = reject.disabled = false;
-        problem.textContent = e.message === "Something went wrong." ? "Couldn't reach the server. Try again." : e.message;
+        problem.textContent = e.status && e.status !== 500 ? e.message : "I couldn't confirm whether this went through. Try again: it can't be applied twice.";
         problem.hidden = false;
         return;
       }
@@ -332,20 +334,22 @@
       pending.splice(pending.indexOf(entry), 1);
       renderPending();
       actionsRow.remove();
-      const ok = approved && res.applied;
-      state.textContent = `${!approved ? "Rejected" : ok ? "Approved" : "Not applied"} at ${now()}`;
-      const stamp = el("div", "stamp " + (ok ? "ok" : "stop"), !approved ? "REJECTED" : ok ? "APPROVED" : "NOT APPLIED");
+      // The server's word, not the button: a retry can find the change already applied.
+      const ok = res.applied;
+      const rejected = res.status === "rejected";
+      state.textContent = `${rejected ? "Rejected" : ok ? "Approved" : "Not applied"} at ${now()}`;
+      const stamp = el("div", "stamp " + (ok ? "ok" : "stop"), rejected ? "REJECTED" : ok ? "APPROVED" : "NOT APPLIED");
       stamp.setAttribute("aria-hidden", "true");
       s.appendChild(stamp);
       const out = el("div", "outcome");
       out.tabIndex = -1;
-      if (approved && ok) {
+      if (ok) {
         await loadRecords();
         refreshRecords();
         const result = cfg.describe(res.results);
         out.appendChild(el("p", null, result.text));
         if (result.detail) out.appendChild(result.detail);
-      } else if (approved) {
+      } else if (!rejected) {
         out.appendChild(el("p", "fail", res.reason ? `Not applied: ${res.reason}` : "Not applied. Nothing was changed."));
         out.appendChild(reviseForm(item.question));
       } else {
@@ -358,7 +362,7 @@
     approve.addEventListener("click", () => settle(true));
     reject.addEventListener("click", () => settle(false));
     if (item.expired) expire();
-    else expiry = setTimeout(expire, Date.parse(item.expiresAt) - Date.now());
+    else if (item.expiresAt) expiry = setTimeout(expire, Date.parse(item.expiresAt) - Date.now());
     return s;
   }
 

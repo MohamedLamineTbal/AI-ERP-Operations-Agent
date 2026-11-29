@@ -175,6 +175,7 @@ def grant_logins(connection: Connection) -> None:
                 ("GRANT SELECT, INSERT, UPDATE, DELETE ON %I TO %I", [table, app])
                 for table in app_state_tables
             ],
+            ("GRANT SELECT, INSERT ON applied_changes TO %I", [app]),
         ],
     )
 

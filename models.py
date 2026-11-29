@@ -208,3 +208,15 @@ class PendingApproval(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+class AppliedChange(Base):
+    """Proof that a thread's change ran, saved in the same transaction as the change."""
+
+    __tablename__ = "applied_changes"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    results: Mapped[list] = mapped_column(JSONB, nullable=False)
+    applied_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
