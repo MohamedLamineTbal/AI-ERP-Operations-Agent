@@ -30,6 +30,7 @@ from tools.proposal_tools import (
     create_pending_action,
     get_action_proposal_tools,
     mentions_negation,
+    model_error_code,
     prepare_action_proposals,
     validate_pending_action,
 )
@@ -47,6 +48,7 @@ from tools.action_tools import (
 
 
 MAX_SQL_ATTEMPTS = 3
+MAX_CLASSIFICATION_ATTEMPTS = 2
 ASSISTANT_UNAVAILABLE = (
     "The assistant is not available right now, so nothing was prepared. "
     "Try again in a moment."
@@ -104,6 +106,8 @@ class AgentState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
     request_type: Literal["query", "action", "query_action", "other"]
     action_tool: Optional[ActionToolName]
+    # Error class and provider code of each failed attempt, never the prompt.
+    classification_errors: list[str]
     generated_sql: Optional[str]
     sql_result: Optional[list[dict[str, Any]]]
     sql_truncated: bool
@@ -308,45 +312,62 @@ class ERPGraphNodes:
                 "action_tool": inferred_action,
                 "error": None,
             }
-        try:
-            classifier = self.llm.with_structured_output(RequestClassification)
-            result = classifier.invoke(
-                [
-                    SystemMessage(
-                        content=(
-                            "Classify an ERP request. Use 'query' for inspection only. "
-                            "Use 'action' for changes to business records the user "
-                            "identifies directly, such as by number, one or several. "
-                            "Use 'query_action' when records must first be selected from "
-                            "the database by a condition before applying an action to the "
-                            "matching set. "
-                            "Use 'other' for greetings, small talk, and anything not about "
-                            "the ERP data. "
-                            "For action requests, set action_tool to the matching tool."
-                        )
-                    ),
-                    HumanMessage(content=question),
-                ]
-            )
-            if result.request_type == "other":
-                return {
-                    "request_type": "other",
-                    "answer": OFF_TOPIC_ANSWER,
-                    "messages": [AIMessage(content=OFF_TOPIC_ANSWER)],
-                    "error": None,
-                }
-            request_type = result.request_type
-            if request_type == "query_action" and result.action_tool not in QUERY_ACTION_TOOLS:
-                # Only these tools can act on a selected set; anything else names
-                # its records directly, so it takes the single-record path.
-                request_type = "action"
+        messages = [
+            SystemMessage(
+                content=(
+                    "Classify an ERP request. Use 'query' for inspection only. "
+                    "Use 'action' for changes to business records the user "
+                    "identifies directly, such as by number, one or several. "
+                    "Use 'query_action' when records must first be selected from "
+                    "the database by a condition before applying an action to the "
+                    "matching set. "
+                    "Use 'other' for greetings, small talk, and anything not about "
+                    "the ERP data. "
+                    "For action requests, set action_tool to the matching tool."
+                )
+            ),
+            HumanMessage(content=question),
+        ]
+        result, errors = self._classify(messages)
+        if result.request_type == "other":
             return {
-                "request_type": request_type,
-                "action_tool": result.action_tool,
+                "request_type": "other",
+                "answer": OFF_TOPIC_ANSWER,
+                "messages": [AIMessage(content=OFF_TOPIC_ANSWER)],
                 "error": None,
+                "classification_errors": errors,
             }
-        except Exception as error:
-            return {"error": f"Request classification failed: {error}"}
+        request_type = result.request_type
+        if request_type == "query_action" and result.action_tool not in QUERY_ACTION_TOOLS:
+            # Only these tools can act on a selected set; anything else names
+            # its records directly, so it takes the single-record path.
+            request_type = "action"
+        return {
+            "request_type": request_type,
+            "action_tool": result.action_tool,
+            "error": None,
+            "classification_errors": errors,
+        }
+
+    def _classify(
+        self, messages: list[AnyMessage]
+    ) -> tuple[RequestClassification, list[str]]:
+        """Classify with one retry; a second failure becomes a read-only query."""
+        errors: list[str] = []
+        for _ in range(MAX_CLASSIFICATION_ATTEMPTS):
+            try:
+                # Not a forced tool call: Groq rejects those when the model writes prose.
+                classifier = self.llm.with_structured_output(
+                    RequestClassification, method="json_schema"
+                )
+                result = classifier.invoke(messages)
+                if result is None:
+                    raise ValueError("The model returned no classification.")
+                return result, errors
+            except Exception as error:
+                code = model_error_code(error)
+                errors.append(type(error).__name__ + (f":{code}" if code else ""))
+        return RequestClassification(request_type="query"), errors
 
     def generate_sql(self, state: AgentState) -> dict[str, Any]:
         """Generate or correct one PostgreSQL SELECT using current schema context."""
@@ -790,6 +811,7 @@ def record_outcome(state: AgentState) -> dict[str, Any]:
             {
                 "question": _question_from_state(state),
                 "request_type": state.get("request_type"),
+                "classification_errors": state.get("classification_errors", []),
                 "sql": state.get("generated_sql"),
                 "sql_retries": state.get("retry_count", 0),
                 "verification": state.get("verification"),
