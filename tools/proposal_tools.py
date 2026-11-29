@@ -167,6 +167,14 @@ _NAMED_RECORDS = re.compile(
 _RECORD_ARGUMENT = {"order": "order_id", "invoice": "invoice_id", "product": "product_id"}
 
 
+_NEGATION = re.compile(r"\b(?:not|never|no|without)\b|n't\b", re.IGNORECASE)
+
+
+def mentions_negation(text: str) -> bool:
+    """Whether a request says not to do something; shortcuts must not guess then."""
+    return bool(_NEGATION.search(text))
+
+
 class ActionRequestError(ValueError):
     """A request that can't be prepared as asked; the message is for the user."""
 
@@ -183,7 +191,12 @@ def create_pending_action(
 
 
 def _fallback_action_proposals(question: str, tools: list[BaseTool]) -> list[PendingAction]:
-    """Parse the two common action forms when model tool calling is unavailable."""
+    """Parse the two common action forms when the model's tool call is unusable."""
+    if mentions_negation(question):
+        raise ActionRequestError(
+            "Your request says not to do something, so I haven't prepared a change. "
+            "If you do want a change, say what should happen."
+        )
     proposals = [
         create_pending_action(
             "cancel_order",
@@ -263,6 +276,13 @@ def _check_covers_request(question: str, proposals: list[PendingAction]) -> None
         )
 
 
+def _declined_tool_call(error: Exception) -> bool:
+    # With a tool call required, Groq rejects a prose answer as a 400 whose
+    # OpenAI-style body has code "tool_use_failed"; that's a bad answer, not an outage.
+    body = getattr(error, "body", None)
+    return isinstance(body, dict) and (body.get("error") or {}).get("code") == "tool_use_failed"
+
+
 def _model_proposals(question: str, llm: Any, tools: list[BaseTool]) -> list[PendingAction]:
     # One call per turn: the Groq model returns a single tool call even when
     # parallel calls are allowed, so each proposal is fed back for the next.
@@ -274,7 +294,12 @@ def _model_proposals(question: str, llm: Any, tools: list[BaseTool]) -> list[Pen
     following = llm.bind_tools(tools)
     proposals: list[PendingAction] = []
     for turn in range(MAX_ACTIONS_PER_REQUEST + 1):
-        response = (first if turn == 0 else following).invoke(messages)
+        try:
+            response = (first if turn == 0 else following).invoke(messages)
+        except Exception as error:
+            if _declined_tool_call(error):
+                raise ValueError("The model answered without a tool call.") from error
+            raise
         tool_calls = getattr(response, "tool_calls", [])
         if not tool_calls:
             break
@@ -296,7 +321,9 @@ def prepare_action_proposals(question: str, llm: Any) -> list[PendingAction]:
     tools = get_action_proposal_tools()
     try:
         proposals = _model_proposals(question, llm, tools)
-    except Exception:
+    except ValueError:
+        # Only a malformed answer (no tool call, or arguments that fail
+        # validation). Rate limits, timeouts and auth errors propagate.
         proposals = _fallback_action_proposals(question, tools)
     unique = list(
         {(p.tool_name, json.dumps(p.arguments, sort_keys=True)): p for p in proposals}.values()

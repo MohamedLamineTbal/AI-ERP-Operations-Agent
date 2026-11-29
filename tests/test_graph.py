@@ -46,10 +46,12 @@ class BrokenInvokeLLM:
     "question,action_tool",
     [
         ("Replenish all low-stock products.", "create_purchase_order"),
+        ("Please restock every product below its reorder threshold.", "create_purchase_order"),
         (
             "Mark a reminder sent for each overdue invoice over $5,000.",
             "mark_invoice_reminder_sent",
         ),
+        ("Send reminders for every overdue invoice.", "mark_invoice_reminder_sent"),
     ],
 )
 def test_bulk_business_requests_require_query_then_action(
@@ -542,3 +544,35 @@ def test_a_selection_for_an_action_that_cannot_act_on_sets_is_treated_as_named_r
     )
 
     assert result["request_type"] == "action"
+
+
+class QueryClassifierLLM:
+    def __init__(self) -> None:
+        self.consulted = False
+
+    def with_structured_output(self, schema: Any) -> Any:
+        return self
+
+    def invoke(self, messages: Any) -> Any:
+        self.consulted = True
+        return RequestClassification(request_type="query")
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Do NOT restock all low-stock products",
+        "How many reminders did we send for all invoices?",
+        "Which products were reordered every month?",
+        "Never remind all overdue invoices without asking me.",
+        "Restock all low-stock products?",
+    ],
+)
+def test_questions_and_negations_are_not_taken_as_bulk_changes(question: str) -> None:
+    nodes = ERPGraphNodes.__new__(ERPGraphNodes)
+    nodes.llm = QueryClassifierLLM()
+
+    result = nodes.understand_request({"messages": [HumanMessage(content=question)]})
+
+    assert nodes.llm.consulted
+    assert result["request_type"] == "query"
