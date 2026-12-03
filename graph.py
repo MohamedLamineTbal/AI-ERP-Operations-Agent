@@ -15,15 +15,18 @@ import config as _config
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 from langchain_community.agent_toolkits import SQLDatabaseToolkit
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.config import get_config
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel
+from pydantic_core import to_jsonable_python
 from sqlalchemy.orm import Session
 from typing_extensions import Annotated, TypedDict
 
 from agent import SALES_GUIDANCE, create_groq_model, create_readonly_database
 from database import engine
+from models import AppliedChange
 from tools.proposal_tools import (
     ActionRequestError,
     PendingAction,
@@ -711,6 +714,14 @@ class ERPGraphNodes:
                     )
                     for proposal, cost in zip(proposals, costs)
                 ]
+                # Same transaction as the change: a second run of this thread
+                # violates the primary key and rolls back.
+                session.add(
+                    AppliedChange(
+                        id=get_config()["configurable"]["thread_id"],
+                        results=to_jsonable_python(results),
+                    )
+                )
             return {
                 "action_results": results,
                 "action_result": results[0] if len(results) == 1 else None,

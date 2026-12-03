@@ -15,7 +15,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from config import ACCESS_KEY, BASE_DIR
@@ -27,7 +27,15 @@ from graph import (
     initial_state,
     resume_erp_graph,
 )
-from models import Customer, Invoice, Order, PendingApproval, Product, PurchaseOrder
+from models import (
+    AppliedChange,
+    Customer,
+    Invoice,
+    Order,
+    PendingApproval,
+    Product,
+    PurchaseOrder,
+)
 from tools.action_tools import (
     cancel_blocker,
     is_low_stock,
@@ -51,6 +59,9 @@ STEP_LABELS = {
     "validate_action": "Checking the change and its cost",
 }
 QUERY_FAILED = "I couldn't answer that."
+DECISION_UNCONFIRMED = (
+    "I couldn't confirm whether this went through. Try again: it can't be applied twice."
+)
 CHANGE_FAILED = "Something went wrong while applying the change, so nothing was changed."
 ACTION_FAILED = "I couldn't prepare that change."
 
@@ -190,14 +201,45 @@ def _expired(created_at: datetime) -> bool:
     return datetime.now(timezone.utc) >= created_at + APPROVAL_TTL
 
 
-def _approval_view(row: PendingApproval) -> dict[str, Any]:
+def _approval_view(row: PendingApproval, applied: bool = False) -> dict[str, Any]:
+    # A change that ran but was never confirmed must not be shown as expired.
     return {
         "id": row.id,
         "question": row.question,
         "approval": row.payload,
-        "expiresAt": (row.created_at + APPROVAL_TTL).isoformat(),
-        "expired": _expired(row.created_at),
+        "expiresAt": None if applied else (row.created_at + APPROVAL_TTL).isoformat(),
+        "expired": not applied and _expired(row.created_at),
     }
+
+
+def _applied_outcome(thread_id: str) -> Optional[dict[str, Any]]:
+    """What to answer when the database shows the change was applied."""
+    with Session(engine) as session:
+        change = session.get(AppliedChange, thread_id)
+        if change is None:
+            return None
+        return {"status": "approved", "applied": True, "results": change.results}
+
+
+def _unapplied_outcome(values: dict[str, Any]) -> dict[str, Any]:
+    status = values["approval_status"]
+    outcome = {"status": status, "applied": False, "results": []}
+    if status == "approved":
+        logger.warning("Change not applied: %s", values.get("error"))
+        outcome["reason"] = values.get("refusal_reason") or CHANGE_FAILED
+    return outcome
+
+
+def _settle_thread(application: Any, thread_id: str, approved: bool) -> dict[str, Any]:
+    """Finish a thread, which an earlier attempt may have left at any step."""
+    config = create_thread_config(thread_id)
+    state = application.get_state(config)
+    if state.interrupts:
+        return resume_erp_graph(application, config, approved)
+    if not approved:
+        # An approval is already recorded but its change never ran: drop the thread.
+        return {**state.values, "approval_status": "rejected"}
+    return application.invoke(None, config=config)
 
 
 def create_app(
@@ -241,7 +283,10 @@ def create_app(
 
     def forget(application: Any, thread_id: str) -> None:
         # A finished run's state is never read again; keeping it only grows storage.
-        application.checkpointer.delete_thread(thread_id)
+        try:
+            application.checkpointer.delete_thread(thread_id)
+        except Exception:
+            logger.exception("Could not delete the state of thread %s", thread_id)
 
     @app.post("/api/session")
     def open_session(request: SessionRequest, response: Response) -> dict[str, bool]:
@@ -264,10 +309,12 @@ def create_app(
     @api.get("/approvals")
     def approvals() -> list[dict[str, Any]]:
         with Session(engine) as session:
-            rows = session.scalars(
-                select(PendingApproval).order_by(PendingApproval.created_at)
+            rows = session.execute(
+                select(PendingApproval, AppliedChange.id.is_not(None))
+                .outerjoin(AppliedChange, AppliedChange.id == PendingApproval.id)
+                .order_by(PendingApproval.created_at)
             )
-            return [_approval_view(row) for row in rows]
+            return [_approval_view(row, applied) for row, applied in rows]
 
     @api.post("/ask")
     def ask(request: AskRequest) -> StreamingResponse:
@@ -315,47 +362,32 @@ def create_app(
 
     @api.post("/approvals/{approval_id}")
     def decide(approval_id: str, decision: Decision) -> dict[str, Any]:
-        # Deleting the row is the claim: only one request, in any worker, gets it.
-        with Session(engine) as session, session.begin():
-            claimed = session.execute(
-                delete(PendingApproval)
-                .where(PendingApproval.id == approval_id)
-                .returning(
-                    PendingApproval.question,
-                    PendingApproval.payload,
-                    PendingApproval.created_at,
-                )
-            ).one_or_none()
-        if claimed is None:
-            raise HTTPException(404, "No change with that id is waiting for approval.")
         application = agent()
-        if _expired(claimed.created_at):
-            forget(application, approval_id)
-            raise HTTPException(410, "This change expired. Ask again for an up-to-date one.")
-        try:
-            values = resume_erp_graph(
-                application, create_thread_config(approval_id), decision.approved
+        with Session(engine) as session, session.begin():
+            # The lock is the claim: it lasts until the decision is recorded, and a
+            # crash or an error releases it with the slip still waiting.
+            slip = session.scalar(
+                select(PendingApproval)
+                .where(PendingApproval.id == approval_id)
+                .with_for_update(skip_locked=True)
             )
-        except Exception:
-            # The thread is still paused at its interrupt, so the slip can wait again.
-            logger.exception("Approval %s could not be resumed", approval_id)
-            with Session(engine) as session, session.begin():
-                session.add(PendingApproval(id=approval_id, **claimed._asdict()))
-            raise HTTPException(
-                503, "Couldn't apply the change right now. It's still waiting; try again."
-            )
+            if slip is None:
+                raise HTTPException(
+                    404, "This change is no longer waiting. Check Records for its result."
+                )
+            outcome = _applied_outcome(approval_id)
+            if outcome is None and not _expired(slip.created_at):
+                try:
+                    values = _settle_thread(application, approval_id, decision.approved)
+                    # Read even after an error: the change may have been saved.
+                    outcome = _applied_outcome(approval_id) or _unapplied_outcome(values)
+                except Exception:
+                    logger.exception("Approval %s could not be decided", approval_id)
+                    raise HTTPException(503, DECISION_UNCONFIRMED)
+            session.delete(slip)
         forget(application, approval_id)
-        approved = values.get("approval_status") == "approved"
-        applied = approved and not values.get("error")
-        if values.get("error"):
-            logger.warning("Change not applied: %s", values["error"])
-        outcome = {
-            "status": values.get("approval_status"),
-            "applied": applied,
-            "results": (values.get("action_results") or []) if applied else [],
-        }
-        if approved and not applied:
-            outcome["reason"] = values.get("refusal_reason") or CHANGE_FAILED
+        if outcome is None:
+            raise HTTPException(410, "This change expired. Ask again for an up-to-date one.")
         return outcome
 
     app.include_router(api)

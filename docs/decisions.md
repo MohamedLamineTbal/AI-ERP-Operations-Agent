@@ -98,6 +98,8 @@ reason for one transaction: "so a batch succeeds or fails as a whole".
 - Since #8, the web app keeps waiting approvals and graph state in PostgreSQL, so they survive restarts and work across
   processes. A slip expires after 30 minutes, and execution re-checks purchase-order cost and restock quantity
   against what was approved, refusing if they moved. Finished runs' graph state is deleted.
+- Since #50, a change is recorded in `applied_changes` in its own transaction, because graph state is saved separately,
+  afterwards: a failure between the two had let a retry run the change again. Those rows are kept, one per change.
 - Approval is the last line of defense, so a misleading slip becomes an approval risk (#7, #15).
 
 ## ADR-0004: Orchestrate with an explicit LangGraph state graph

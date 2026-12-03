@@ -39,6 +39,7 @@ for _name in ("DATABASE_URL", "READONLY_DATABASE_URL"):
         .render_as_string(hide_password=False)
     )
 
+from database import CHECKPOINT_TABLES  # noqa: E402  (must follow the URL override above)
 from models import Base  # noqa: E402  (must follow the URL override above)
 from seed import create_admin_engine, seed_database  # noqa: E402
 
@@ -83,6 +84,8 @@ def pytest_sessionstart(session):
     _create_test_database_if_missing()
     Base.metadata.drop_all(_admin)
     seed_database()
+    with _admin.begin() as connection:
+        connection.exec_driver_sql(f"TRUNCATE {', '.join(CHECKPOINT_TABLES[1:])}")
     _wrote["flag"] = False
 
 
