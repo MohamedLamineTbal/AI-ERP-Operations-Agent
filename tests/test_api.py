@@ -8,6 +8,7 @@ import pytest
 
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
+from langgraph.checkpoint.serde.event_hooks import register_serde_event_listener
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
@@ -15,7 +16,7 @@ import api as api_module
 import graph as graph_module
 from api import APPROVAL_TTL, CHANGE_FAILED, QUERY_FAILED, create_app
 from database import create_checkpointer, engine
-from graph import AgentState, ERPGraphNodes, build_erp_graph
+from graph import AgentState, ERPGraphNodes, build_erp_graph, create_thread_config
 from models import PendingApproval, Product, PurchaseOrder
 from seed import create_admin_engine
 from tools.proposal_tools import PendingAction
@@ -451,3 +452,27 @@ def test_a_request_that_cannot_be_prepared_says_why() -> None:
     answer = _events(_client(RefusedRequestNodes()).post("/api/ask", json={"question": "x y z"}))[-1]
 
     assert answer["answer"] == "I can prepare one kind of change at a time."
+
+
+def test_a_saved_slip_loads_in_another_server_only_from_listed_types(
+    postgres_client: Callable[[Any], TestClient],
+) -> None:
+    product_id = _first_product().id
+    approval = _events(
+        postgres_client(PurchaseOrderNodes(product_id)).post(
+            "/api/ask", json={"question": "Order 3."}
+        )
+    )[-1]
+    restarted = build_erp_graph(PurchaseOrderNodes(product_id), checkpointer=create_checkpointer())
+
+    # Events, not the log: LangGraph logs each unlisted type once per process.
+    events: list[Any] = []
+    stop_listening = register_serde_event_listener(events.append)
+    try:
+        loaded = restarted.get_state(create_thread_config(approval["id"])).values
+    finally:
+        stop_listening()
+        restarted.checkpointer.conn.close()
+
+    assert all(isinstance(p, PendingAction) for p in loaded["pending_actions"])
+    assert [e for e in events if e["kind"].startswith("msgpack_")] == []
