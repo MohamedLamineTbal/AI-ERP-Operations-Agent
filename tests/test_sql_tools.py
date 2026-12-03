@@ -115,6 +115,42 @@ def test_state_changing_sql_is_rejected(query: str, keyword: str) -> None:
         execute_readonly_sql(query)
 
 
+@pytest.mark.parametrize(
+    "query, rows",
+    [
+        ("WITH x AS (SELECT 1 AS a) SELECT a FROM x", [{"a": 1}]),
+        (
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3) "
+            "SELECT count(*) AS c FROM n",
+            [{"c": 3}],
+        ),
+        ("SELECT 'note :id here' AS s", [{"s": "note :id here"}]),
+        ("SELECT '10:30' AS t, 'a%%' AS doubled", [{"t": "10:30", "doubled": "a%%"}]),
+        ("SELECT 'urgent: call' LIKE '%urgent: call%' AS hit", [{"hit": True}]),
+        ("SELECT count(*) > 0 AS some FROM customers WHERE email LIKE '%@%'", [{"some": True}]),
+        ("SELECT '%(name)s %s' AS raw", [{"raw": "%(name)s %s"}]),
+        ("SELECT 1::text AS cast_value", [{"cast_value": "1"}]),
+    ],
+)
+def test_read_only_queries_run_exactly_as_written(query: str, rows: list[dict]) -> None:
+    assert execute_readonly_sql(query).rows == rows
+
+
+@pytest.mark.parametrize(
+    "query, keyword",
+    [
+        ("WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d", "DELETE"),
+        ("WITH u AS (UPDATE products SET price = 0 RETURNING id) SELECT * FROM u", "UPDATE"),
+        ("WITH x AS (SELECT 1) INSERT INTO customers (name) SELECT 'x'", "INSERT"),
+        ("WITH x AS (SELECT 1 AS a) SELECT a INTO copied FROM x", "INTO"),
+        ("WITH x AS (SELECT 1) SELECT * FROM x; DELETE FROM customers", "statement"),
+    ],
+)
+def test_writing_through_a_with_clause_is_still_rejected(query: str, keyword: str) -> None:
+    with pytest.raises(ReadOnlySQLValidationError, match=keyword):
+        execute_readonly_sql(query)
+
+
 def test_keywords_inside_values_and_comments_are_allowed() -> None:
     rows = execute_readonly_sql(
         "SELECT 'DELETE is text' AS message /* DROP is a comment */"
