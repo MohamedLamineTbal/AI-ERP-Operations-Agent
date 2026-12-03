@@ -15,6 +15,8 @@ import config as _config
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 from langchain_community.agent_toolkits import SQLDatabaseToolkit
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.serde.base import maybe_add_typed_methods
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.config import get_config
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
@@ -51,6 +53,8 @@ from tools.action_tools import (
 
 
 MAX_SQL_ATTEMPTS = 3
+# Every app type stored in graph state, as (module, name).
+CHECKPOINT_TYPES = [(PendingAction.__module__, PendingAction.__name__)]
 MAX_CLASSIFICATION_ATTEMPTS = 2
 ASSISTANT_UNAVAILABLE = (
     "The assistant is not available right now, so nothing was prepared. "
@@ -861,6 +865,12 @@ def build_erp_graph(
     nodes: Optional[Any] = None, checkpointer: Optional[Any] = None
 ) -> Any:
     """Build and compile the ERP StateGraph."""
+    checkpointer = checkpointer or InMemorySaver()
+    # Saved state may only load these app types, so loading never imports
+    # anything else; LangGraph will make this mandatory.
+    checkpointer.serde = maybe_add_typed_methods(
+        JsonPlusSerializer(allowed_msgpack_modules=CHECKPOINT_TYPES)
+    )
     graph_nodes = nodes or ERPGraphNodes()
     workflow = StateGraph(AgentState)
 
@@ -935,7 +945,7 @@ def build_erp_graph(
     workflow.add_edge("execute_action", "finish_action")
     workflow.add_edge("finish_action", "record_outcome")
 
-    return workflow.compile(checkpointer=checkpointer or InMemorySaver())
+    return workflow.compile(checkpointer=checkpointer)
 
 
 def create_thread_config(thread_id: Optional[str] = None) -> dict[str, Any]:
