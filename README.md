@@ -386,7 +386,11 @@ Copy the example environment file:
 
 ```bash
 cp .env.example .env
+chmod 600 .env
 ```
+
+`.env` holds your passwords and keys, so make it readable only by you. The app prints a warning at startup if other
+accounts can read it.
 
 Configure your PostgreSQL connection:
 

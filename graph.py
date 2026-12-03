@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from decimal import Decimal
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from uuid import uuid4
 from typing import Any, Literal, Optional
 
@@ -72,13 +75,37 @@ OFF_TOPIC_ANSWER = (
 logger = logging.getLogger("erp_agent")
 
 
+OUTCOME_LOG_MAX_BYTES = 5 * 1024 * 1024
+OUTCOME_LOG_BACKUPS = 4
+
+
+class _PrivateRotatingFileHandler(RotatingFileHandler):
+    def _open(self) -> Any:
+        # Created readable by its owner only; a rename on rotation keeps the mode.
+        return open(
+            self.baseFilename,
+            self.mode,
+            encoding=self.encoding,
+            opener=lambda path, flags: os.open(path, flags, 0o600),
+        )
+
+
+def create_outcome_log_handler(
+    path: Path, max_bytes: int = OUTCOME_LOG_MAX_BYTES, backups: int = OUTCOME_LOG_BACKUPS
+) -> logging.Handler:
+    """A size-rotated log handler whose files only their owner can read."""
+    if path.exists():
+        path.chmod(0o600)
+    handler = _PrivateRotatingFileHandler(path, maxBytes=max_bytes, backupCount=backups)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    return handler
+
+
 def configure_outcome_log() -> None:
-    """Write the erp_agent log, including record_outcome lines, to erp_agent.log."""
+    """Write the erp_agent log, including record_outcome lines, to OUTCOME_LOG_FILE."""
     if any(isinstance(h, logging.FileHandler) for h in logger.handlers):
         return
-    handler = logging.FileHandler(_config.BASE_DIR / "erp_agent.log")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-    logger.addHandler(handler)
+    logger.addHandler(create_outcome_log_handler(_config.OUTCOME_LOG_FILE))
     logger.setLevel(logging.INFO)
 
 
@@ -835,9 +862,12 @@ def record_outcome(state: AgentState) -> dict[str, Any]:
                     {"tool_name": proposal.tool_name, "arguments": proposal.arguments}
                     for proposal in state.get("pending_actions", [])
                 ],
-                "action_results": state.get("action_results"),
+                # Ids, not values or the answer: enough to reproduce a problem
+                # without copying customer data into the log.
+                "action_results": [
+                    {"id": result.get("id")} for result in state.get("action_results") or []
+                ],
                 "error": state.get("error"),
-                "answer": state.get("answer"),
             },
             default=str,
         )
