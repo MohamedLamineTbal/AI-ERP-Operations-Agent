@@ -8,6 +8,7 @@ committed a write.
 """
 
 import os
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,8 @@ if (_test_url.host, _test_url.port, _test_url.database) == (
         "TEST_DATABASE_URL points at the development database. Use a separate one."
     )
 
+# Test requests must never land in the real outcome log.
+os.environ["ERP_AGENT_LOG"] = str(Path(tempfile.mkdtemp(prefix="erp-test-log-")) / "erp_agent.log")
 os.environ["DATABASE_ADMIN_URL"] = _test_url.render_as_string(hide_password=False)
 for _name in ("DATABASE_URL", "READONLY_DATABASE_URL"):
     os.environ[_name] = (
