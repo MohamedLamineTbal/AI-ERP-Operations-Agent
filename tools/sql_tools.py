@@ -171,7 +171,7 @@ def _tokenize_sql(query: str) -> list[str]:
 
 
 def validate_readonly_sql(query: str) -> bool:
-    """Validate that *query* is one SELECT statement with no write keywords.
+    """Validate that *query* is one SELECT (or WITH … SELECT) with no write keywords.
 
     Returns ``True`` for a valid query and raises
     :class:`ReadOnlySQLValidationError` otherwise.
@@ -192,8 +192,10 @@ def validate_readonly_sql(query: str) -> bool:
 
     statement_tokens = tokens[:-1] if tokens[-1] == ";" else tokens
     words = [token for token in statement_tokens if _WORD.fullmatch(token)]
-    if not words or words[0] != "select":
-        raise ReadOnlySQLValidationError("Only SELECT queries are allowed.")
+    # WITH is safe to start with: a CTE that writes needs a forbidden keyword,
+    # and the read-only login and transaction would refuse it anyway.
+    if not words or words[0] not in ("select", "with"):
+        raise ReadOnlySQLValidationError("Only SELECT or WITH queries are allowed.")
 
     forbidden = sorted(FORBIDDEN_KEYWORDS.intersection(words))
     if forbidden:
@@ -263,7 +265,7 @@ def get_table_schema(table_name: str) -> dict[str, Any]:
 
 
 def execute_readonly_sql(query: str, max_rows: int = MAX_RESULT_ROWS) -> QueryResult:
-    """Execute a validated SELECT in a PostgreSQL read-only transaction.
+    """Execute a validated read-only query in a PostgreSQL read-only transaction.
 
     Returns at most ``max_rows`` rows; ``truncated`` is True when more matched.
     A server-side cursor keeps the rows beyond the cap out of memory.
@@ -276,9 +278,12 @@ def execute_readonly_sql(query: str, max_rows: int = MAX_RESULT_ROWS) -> QueryRe
             try:
                 connection.exec_driver_sql("SET TRANSACTION READ ONLY")
                 connection.exec_driver_sql("SET LOCAL statement_timeout = '5s'")
-                result = connection.execution_options(stream_results=True).execute(
-                    text(query)
-                )
+                # Sent exactly as written: text() would read ":name" inside a string
+                # as a bind parameter, and passing psycopg even an empty parameter
+                # list makes it treat "%" as a placeholder.
+                result = connection.execution_options(
+                    stream_results=True, no_parameters=True
+                ).exec_driver_sql(query)
                 fetched = result.fetchmany(max_rows + 1)
                 result.close()
             finally:
