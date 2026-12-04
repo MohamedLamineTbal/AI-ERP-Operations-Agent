@@ -117,6 +117,11 @@ VERIFY_ANSWER_PROMPT = (
     "answer_matches_result: is every fact and number in the answer supported by "
     "the result rows? Simple arithmetic on the rows counts as supported, and an "
     "empty result can be a correct answer. "
+    "If the question names a specific customer, product, order or invoice, the SQL "
+    "must filter to that record; SQL that ignores it does not answer the question. "
+    "A filter on a name that matched nothing (no rows, or a zero or null total) "
+    "usually means the wrong column or spelling, so judge it as not answering the "
+    "question unless the question expects no match. "
     "If either is false, explain the problem in one sentence in problem. "
 )
 ActionToolName = Literal[
