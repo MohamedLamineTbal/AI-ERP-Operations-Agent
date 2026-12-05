@@ -29,6 +29,14 @@ from tools.proposal_tools import (
 
 
 SALES_GUIDANCE = (
+    "This is our company's ERP. customers are the businesses that buy from us: "
+    "customers.company is the business name users mention (match it with ILIKE), "
+    "and customers.name is that business's contact person. What a customer has "
+    "spent is the sum of orders.total_amount for its orders; money it has paid, "
+    "given or sent us is the sum of invoices.amount with status 'paid'. "
+    "purchase_orders are "
+    "what we buy from our suppliers; they are our costs and never belong to a "
+    "customer. "
     "products.price is the selling price and products.unit_cost is the supplier "
     "cost. Use price or order_items.unit_price for sales and revenue, and "
     "unit_cost only for purchasing cost. Customer spending, sales, and revenue "
