@@ -29,7 +29,6 @@ DATABASE_ADMIN_URL = os.getenv("DATABASE_ADMIN_URL")
 READONLY_DATABASE_URL = os.getenv("READONLY_DATABASE_URL")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
-ACCESS_KEY = os.getenv("ERP_ACCESS_KEY")
 OUTCOME_LOG_FILE = Path(os.getenv("ERP_AGENT_LOG") or BASE_DIR / "erp_agent.log")
 
 if not DATABASE_URL:

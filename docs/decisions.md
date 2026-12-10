@@ -20,10 +20,11 @@ source says so.
 | [0007](#adr-0007-costs-come-from-the-database-never-from-the-model) | Costs come from the database, never from the model | Accepted |
 | [0008](#adr-0008-business-definitions-are-stated-once-and-shared-by-every-sql-prompt) | Business definitions are stated once and shared by every SQL prompt | Accepted |
 | [0009](#adr-0009-groq-hosted-model-at-temperature-0) | Groq-hosted model at temperature 0 | Accepted |
-| [0010](#adr-0010-web-app-served-by-the-api-with-an-access-key-session) | Web app served by the API, with an access-key session | Accepted |
+| [0010](#adr-0010-web-app-served-by-the-api-with-an-access-key-session) | Web app served by the API, with an access-key session | Accepted, access key superseded by 0014 |
 | [0011](#adr-0011-schema-from-the-models-without-migrations) | Schema from the models, without migrations | Accepted |
 | [0012](#adr-0012-github-flow-with-squash-merged-pull-requests) | GitHub Flow with squash-merged pull requests | Accepted |
 | [0013](#adr-0013-the-running-app-uses-a-login-limited-to-the-business-actions) | The running app uses a login limited to the business actions | Accepted |
+| [0014](#adr-0014-the-web-app-has-no-login) | The web app has no login | Accepted |
 
 ## ADR-0001: Model reads through SQL; writes only through fixed business actions
 
@@ -242,7 +243,8 @@ configurable by environment variable, at temperature 0 with two retries.
 
 ## ADR-0010: Web app served by the API, with an access-key session
 
-**Status:** Accepted.
+**Status:** Accepted. The access-key session is superseded by
+[ADR-0014](#adr-0014-the-web-app-has-no-login); the rest stands.
 
 **Context.** The agent was first usable only from the terminal. Once it had a web API, any program on the machine, or a
 web page that rebinds its domain to `127.0.0.1`, could read every record and approve changes, because the API had no
@@ -335,3 +337,31 @@ files, change roles and drop the database. ADR-0002 had shown how quickly "it on
 - Setup needs a third URL and a seed run, a breaking change for existing installs.
 - Tests arrange data as the admin login, because the app login cannot delete ERP rows. Since #8 it can delete its own
   pending-approval and graph-checkpoint rows, which are not business data.
+
+## ADR-0014: The web app has no login
+
+**Status:** Accepted. Supersedes the access-key session in
+[ADR-0010](#adr-0010-web-app-served-by-the-api-with-an-access-key-session).
+
+**Context.** ADR-0010 put every API route behind a session cookie opened with a shared key from `.env`, and the web app
+opened on a page asking for it.
+
+**Decision.** The access key, the session cookie, `POST /api/session` and the login page are removed. Every API route
+answers without a login. The host check stays: the server still answers only requests addressed to `127.0.0.1` or
+`localhost`.
+
+**Rationale.** From the project owner, when preparing to deploy: the key page is an implementation detail that people
+using the app should not see, and the owner, who develops the app, is the one who holds the key. Asked to choose
+between dropping it locally only, dropping it everywhere, or replacing it with user accounts later, the owner chose to
+drop it everywhere.
+
+**Alternatives considered.** Skipping the login only when running locally; replacing the shared key with per-user
+accounts. Both were offered and declined.
+
+**Consequences.**
+
+- Any program on the machine can read every record and approve changes through the API, the exposure ADR-0010 closed.
+  Cross-site pages still can't: they can't read responses without CORS, and JSON bodies need a preflight.
+- Serving beyond the local machine means anyone who can reach the address can read all data and approve changes, unless
+  access is restricted in front of the app.
+- One less secret to configure: `.env` no longer has `ERP_ACCESS_KEY`.

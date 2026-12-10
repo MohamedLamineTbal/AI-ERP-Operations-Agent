@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
-import secrets
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterator, Optional
 
-from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Response
+from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -18,7 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from config import ACCESS_KEY, BASE_DIR
+from config import BASE_DIR
 from database import check_app_login, create_checkpointer, engine
 from graph import (
     build_erp_graph,
@@ -74,11 +72,6 @@ class Decision(BaseModel):
     approved: bool
 
 
-class SessionRequest(BaseModel):
-    key: str = Field(min_length=1, max_length=500)
-
-
-SESSION_COOKIE = "erp_session"
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
 
 
@@ -245,31 +238,19 @@ def _settle_thread(application: Any, thread_id: str, approved: bool) -> dict[str
 def create_app(
     graph: Optional[Any] = None,
     *,
-    access_key: Optional[str] = None,
     allowed_hosts: Sequence[str] = LOCAL_HOSTS,
 ) -> FastAPI:
     """Build the API. The graph is created on first use unless one is injected.
 
-    Every /api route needs a session cookie, opened by posting the access key
-    to /api/session. Requests for any host other than allowed_hosts are
-    refused, so a page that rebinds its domain to this machine cannot reach it.
-    Refuses to start when DATABASE_URL is an admin login.
+    Requests for any host other than allowed_hosts are refused, so a page that
+    rebinds its domain to this machine cannot reach it. Refuses to start when
+    DATABASE_URL is an admin login.
     """
-    key = ACCESS_KEY if access_key is None else access_key
-    if not key:
-        raise RuntimeError(
-            "ERP_ACCESS_KEY is not set. Add a long random access key to .env."
-        )
     check_app_login()
-    session_token = hashlib.sha256(f"erp-session:{key}".encode()).hexdigest()
-
-    def require_session(erp_session: Optional[str] = Cookie(None)) -> None:
-        if not erp_session or not secrets.compare_digest(erp_session, session_token):
-            raise HTTPException(401, "Enter the access key to continue.")
 
     app = FastAPI(title="ERP Operations Agent")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
-    api = APIRouter(prefix="/api", dependencies=[Depends(require_session)])
+    api = APIRouter(prefix="/api")
     compiled = {"graph": graph}
 
     def agent() -> Any:
@@ -287,19 +268,6 @@ def create_app(
             application.checkpointer.delete_thread(thread_id)
         except Exception:
             logger.exception("Could not delete the state of thread %s", thread_id)
-
-    @app.post("/api/session")
-    def open_session(request: SessionRequest, response: Response) -> dict[str, bool]:
-        if not secrets.compare_digest(request.key.encode(), key.encode()):
-            raise HTTPException(401, "That access key is wrong.")
-        response.set_cookie(
-            SESSION_COOKIE, session_token, httponly=True, samesite="strict"
-        )
-        return {"ok": True}
-
-    @api.get("/session")
-    def session() -> dict[str, bool]:
-        return {"ok": True}
 
     @api.get("/records")
     def records() -> dict[str, list[dict[str, Any]]]:

@@ -17,7 +17,7 @@ from database import create_checkpointer, engine
 from graph import build_erp_graph, create_thread_config, resume_erp_graph, run_erp_graph
 from models import PendingApproval, Product, PurchaseOrder
 from seed import create_admin_engine
-from test_api import ACCESS_KEY, PurchaseOrderNodes, _events
+from test_api import PurchaseOrderNodes, _events
 
 admin_engine = create_admin_engine()
 
@@ -68,15 +68,13 @@ def _orders() -> int:
         return session.scalar(select(func.count(PurchaseOrder.id)))
 
 
-def _login(graph: Any) -> TestClient:
-    app = create_app(graph, access_key=ACCESS_KEY, allowed_hosts=["testserver"])
-    client = TestClient(app, raise_server_exceptions=False)
-    assert client.post("/api/session", json={"key": ACCESS_KEY}).status_code == 200
-    return client
+def _client(graph: Any) -> TestClient:
+    app = create_app(graph, allowed_hosts=["testserver"])
+    return TestClient(app, raise_server_exceptions=False)
 
 
 def _slip(saver: Any) -> tuple[TestClient, str]:
-    client = _login(build_erp_graph(PurchaseOrderNodes(_product_id()), checkpointer=saver))
+    client = _client(build_erp_graph(PurchaseOrderNodes(_product_id()), checkpointer=saver))
     return client, _events(client.post("/api/ask", json={"question": "Order 3."}))[-1]["id"]
 
 
@@ -169,7 +167,7 @@ def test_a_slip_keeps_waiting_while_the_assistant_cannot_start(
         raise RuntimeError("no model")
 
     monkeypatch.setattr(api_module, "build_erp_graph", unavailable)
-    assert _decide(_login(None), slip_id, True).status_code == 503
+    assert _decide(_client(None), slip_id, True).status_code == 503
 
     assert [item["id"] for item in client.get("/api/approvals").json()] == [slip_id]
     assert _decide(client, slip_id, True).json()["applied"] is True
@@ -237,7 +235,7 @@ def test_an_approval_recorded_but_not_run_follows_the_retry(
     saver: Any, retry: bool, created: int
 ) -> None:
     graph = build_erp_graph(PurchaseOrderNodes(_product_id()), checkpointer=saver)
-    client = _login(graph)
+    client = _client(graph)
     slip_id = _events(client.post("/api/ask", json={"question": "Order 3."}))[-1]["id"]
     before = _orders()
     graph.invoke(
@@ -255,7 +253,7 @@ def test_an_approval_recorded_but_not_run_follows_the_retry(
 
 def test_approving_after_a_recorded_rejection_changes_nothing(saver: Any) -> None:
     graph = build_erp_graph(PurchaseOrderNodes(_product_id()), checkpointer=saver)
-    client = _login(graph)
+    client = _client(graph)
     slip_id = _events(client.post("/api/ask", json={"question": "Order 3."}))[-1]["id"]
     before = _orders()
     resume_erp_graph(graph, create_thread_config(slip_id), approved=False)
