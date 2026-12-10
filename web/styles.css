@@ -73,6 +73,9 @@ button, input, select { font: inherit; color: inherit; }
 .desk-empty { padding-block: 12vh 0; max-width: 52ch; display: flex; flex-direction: column; gap: 8px; color: var(--ink-soft); }
 .desk-empty p { margin: 0; }
 .desk-empty .lead { color: var(--ink); font-size: 20px; font-weight: 600; }
+.examples { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.example { color: var(--ink); text-align: left; }
+.example:hover { border-color: var(--ink); }
 .ask-line { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 .ask { margin: 0; font-size: 15px; font-weight: 600; color: var(--ink-soft); min-width: 0; overflow-wrap: anywhere; }
 .ask-time { font-size: 12.5px; color: var(--ink-soft); flex: none; font-variant-numeric: tabular-nums; }

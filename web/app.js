@@ -482,6 +482,9 @@
     post(q);
   });
   input.addEventListener("input", () => { hint.hidden = true; });
+  document.querySelectorAll(".example").forEach((button) => {
+    button.addEventListener("click", () => { if (!busy) post(button.textContent); });
+  });
 
   /* Records */
   function b(text) { return el("b", null, text); }

@@ -2,6 +2,22 @@
 
 This ERP AI Operations Agent makes ERP systems easier to use by allowing employees to query business data and perform routine operations using natural language instead of SQL or complex interfaces. It safely handles data retrieval with read-only SQL, executes controlled business actions through validated tools, and requires human approval before any database change.
 
+**[Try the live demo →](https://deskpilot-z1op.onrender.com)**
+
+## Try it
+
+The demo runs on sample data: 24 customers, 30 products, 60 orders, 40 invoices and 16 purchase orders. It runs on a free server, so the first visit can take about a minute while it wakes up.
+
+1. **Ask a question.** Click one of the examples on the Desk, or type your own:
+   - Which products are low on stock?
+   - Who are our top 3 customers by spending?
+   - How much do overdue invoices add up to?
+   - Which customer has the most cancelled orders?
+2. **Request a change.** Try *Restock all low-stock products* or *Send reminders for all overdue invoices*. The agent prepares an approval slip with every change and its cost, and nothing happens until you click Approve.
+3. **Check the answer.** Open **Records** in the sidebar (Customers, Products, Orders, Invoices, Purchase orders) to see the data the agent read, and to prepare changes from any record.
+
+Changes you approve in the demo edit its sample data.
+
 
 
 ## Features
