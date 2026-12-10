@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from config import BASE_DIR
+from config import BASE_DIR, EXTRA_HOSTS
 from database import check_app_login, create_checkpointer, engine
 from graph import (
     build_erp_graph,
@@ -73,6 +73,7 @@ class Decision(BaseModel):
 
 
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
+ALLOWED_HOSTS = LOCAL_HOSTS + EXTRA_HOSTS
 
 
 def _line(event: dict[str, Any]) -> str:
@@ -238,7 +239,7 @@ def _settle_thread(application: Any, thread_id: str, approved: bool) -> dict[str
 def create_app(
     graph: Optional[Any] = None,
     *,
-    allowed_hosts: Sequence[str] = LOCAL_HOSTS,
+    allowed_hosts: Sequence[str] = ALLOWED_HOSTS,
 ) -> FastAPI:
     """Build the API. The graph is created on first use unless one is injected.
 

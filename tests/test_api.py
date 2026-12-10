@@ -445,3 +445,16 @@ def test_a_saved_slip_loads_in_another_server_only_from_listed_types(
 
     assert all(isinstance(p, PendingAction) for p in loaded["pending_actions"])
     assert [e for e in events if e["kind"].startswith("msgpack_")] == []
+
+
+def test_extra_hosts_come_from_erp_allowed_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+
+    import config
+
+    monkeypatch.setenv("ERP_ALLOWED_HOSTS", " erp.onrender.com, ,other.example ")
+    try:
+        assert importlib.reload(config).EXTRA_HOSTS == ("erp.onrender.com", "other.example")
+    finally:
+        monkeypatch.delenv("ERP_ALLOWED_HOSTS")
+        importlib.reload(config)

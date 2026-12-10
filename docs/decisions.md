@@ -347,13 +347,14 @@ files, change roles and drop the database. ADR-0002 had shown how quickly "it on
 opened on a page asking for it.
 
 **Decision.** The access key, the session cookie, `POST /api/session` and the login page are removed. Every API route
-answers without a login. The host check stays: the server still answers only requests addressed to `127.0.0.1` or
-`localhost`.
+answers without a login. The host check stays: the server answers requests addressed to `127.0.0.1` or `localhost`, and
+to any host names listed in `ERP_ALLOWED_HOSTS`, which is how a deployed app accepts its own address.
 
 **Rationale.** From the project owner, when preparing to deploy: the key page is an implementation detail that people
 using the app should not see, and the owner, who develops the app, is the one who holds the key. Asked to choose
 between dropping it locally only, dropping it everywhere, or replacing it with user accounts later, the owner chose to
-drop it everywhere.
+drop it everywhere. The owner then deployed it as a personal project with no sensitive data, which is why
+`ERP_ALLOWED_HOSTS` was added.
 
 **Alternatives considered.** Skipping the login only when running locally; replacing the shared key with per-user
 accounts. Both were offered and declined.
