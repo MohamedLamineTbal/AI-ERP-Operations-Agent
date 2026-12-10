@@ -29,8 +29,11 @@ DATABASE_ADMIN_URL = os.getenv("DATABASE_ADMIN_URL")
 READONLY_DATABASE_URL = os.getenv("READONLY_DATABASE_URL")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
-ACCESS_KEY = os.getenv("ERP_ACCESS_KEY")
 OUTCOME_LOG_FILE = Path(os.getenv("ERP_AGENT_LOG") or BASE_DIR / "erp_agent.log")
+# Host names the web server answers to besides 127.0.0.1 and localhost, comma-separated.
+EXTRA_HOSTS = tuple(
+    host.strip() for host in os.getenv("ERP_ALLOWED_HOSTS", "").split(",") if host.strip()
+)
 
 if not DATABASE_URL:
     raise RuntimeError(

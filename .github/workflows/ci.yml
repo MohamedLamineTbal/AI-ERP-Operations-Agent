@@ -39,7 +39,6 @@ jobs:
       READONLY_DATABASE_URL: postgresql+psycopg://erp_readonly:ci-readonly@localhost:5432/erp_ai
       TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/erp_ai_test
       GROQ_API_KEY: not-used-by-tests
-      ERP_ACCESS_KEY: ci-access-key
       LANGSMITH_TRACING: "false"
     steps:
       - uses: actions/checkout@v4

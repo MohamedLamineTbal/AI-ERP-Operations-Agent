@@ -100,20 +100,8 @@ class PurchaseOrderNodes(QueryNodes):
         return ERPGraphNodes.finish_action(self, state)
 
 
-ACCESS_KEY = "test-access-key"
-
-
-def _anonymous_client(nodes: Any) -> TestClient:
-    app = create_app(
-        build_erp_graph(nodes), access_key=ACCESS_KEY, allowed_hosts=["testserver"]
-    )
-    return TestClient(app)
-
-
 def _client(nodes: Any) -> TestClient:
-    client = _anonymous_client(nodes)
-    assert client.post("/api/session", json={"key": ACCESS_KEY}).status_code == 200
-    return client
+    return TestClient(create_app(build_erp_graph(nodes), allowed_hosts=["testserver"]))
 
 
 def _events(response: Any) -> list[dict[str, Any]]:
@@ -226,32 +214,17 @@ def test_records_cover_every_table() -> None:
     assert "cost" in records["products"][0]
 
 
-def test_every_api_route_requires_the_access_key() -> None:
-    client = _anonymous_client(QueryNodes())
+def test_the_api_opens_without_a_login() -> None:
+    client = _client(QueryNodes())
 
-    assert client.get("/api/records").status_code == 401
-    assert client.get("/api/approvals").status_code == 401
-    assert client.get("/api/session").status_code == 401
-    assert client.post("/api/ask", json={"question": "Lowest stock?"}).status_code == 401
-    assert client.post("/api/approvals/any", json={"approved": True}).status_code == 401
-
-
-def test_a_wrong_access_key_does_not_open_a_session() -> None:
-    client = _anonymous_client(QueryNodes())
-
-    assert client.post("/api/session", json={"key": "guess"}).status_code == 401
-    assert client.get("/api/records").status_code == 401
+    assert client.get("/api/records").status_code == 200
+    assert client.get("/api/session").status_code == 404
 
 
 def test_requests_for_another_host_are_refused() -> None:
     client = _client(QueryNodes())
 
     assert client.get("/api/records", headers={"Host": "evil.example.com"}).status_code == 400
-
-
-def test_the_app_will_not_start_without_an_access_key() -> None:
-    with pytest.raises(RuntimeError, match="ERP_ACCESS_KEY"):
-        create_app(build_erp_graph(QueryNodes()), access_key="")
 
 
 @pytest.mark.parametrize("stock, low", [(9, True), (10, True), (11, False)])
@@ -274,11 +247,7 @@ def postgres_client() -> Iterator[Callable[[Any], TestClient]]:
     def make(nodes: Any) -> TestClient:
         savers.append(create_checkpointer())
         graph = build_erp_graph(nodes, checkpointer=savers[-1])
-        client = TestClient(
-            create_app(graph, access_key=ACCESS_KEY, allowed_hosts=["testserver"])
-        )
-        assert client.post("/api/session", json={"key": ACCESS_KEY}).status_code == 200
-        return client
+        return TestClient(create_app(graph, allowed_hosts=["testserver"]))
 
     yield make
     for saver in savers:
@@ -476,3 +445,16 @@ def test_a_saved_slip_loads_in_another_server_only_from_listed_types(
 
     assert all(isinstance(p, PendingAction) for p in loaded["pending_actions"])
     assert [e for e in events if e["kind"].startswith("msgpack_")] == []
+
+
+def test_extra_hosts_come_from_erp_allowed_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+
+    import config
+
+    monkeypatch.setenv("ERP_ALLOWED_HOSTS", " erp.onrender.com, ,other.example ")
+    try:
+        assert importlib.reload(config).EXTRA_HOSTS == ("erp.onrender.com", "other.example")
+    finally:
+        monkeypatch.delenv("ERP_ALLOWED_HOSTS")
+        importlib.reload(config)
