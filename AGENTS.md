@@ -69,3 +69,30 @@ only the user can run.
 
 Read `.agents/ship.md` before changing any git workflow state.
 <!-- /skrrt:ship -->
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live in this repo's GitHub Issues. Use `gh` for every operation, and file issues only here, never in
+`mattpocock/skills`.
+
+- Create: `gh issue create --title "..." --body "..."`, with a heredoc for multi-line bodies. Read:
+  `gh issue view <n> --json number,title,body,labels,comments`. List: `gh issue list --state open` with `--label` filters.
+- Sub-issue: `gh issue create --parent <n>`, or `gh issue edit <parent> --add-sub-issue <child>`. Without sub-issues,
+  start the child body with `Part of #<parent>`.
+- Blocking: GitHub's issue dependencies, `gh issue edit <child> --add-blocked-by <blocker>`, or a `Blocked by: #<n>` line
+  at the top of the body. A ticket can start once every blocker is closed:
+  `gh api repos/{owner}/{repo}/issues/<n> --jq .issue_dependencies_summary.blocked_by` returns 0.
+- Comment, label, close: `gh issue comment`, `gh issue edit --add-label` / `--remove-label`; to close, comment first, then
+  `gh issue close`.
+- "Publish to the issue tracker" means create a GitHub issue; "fetch the ticket" means `gh issue view`.
+- PRs as a request surface: no.
+
+### Domain docs
+
+Single-context. Before exploring, read `GLOSSARY.md` at the root if it exists, and the ADRs in `docs/decisions.md` that
+touch the area. If a file is missing, carry on without flagging it. Decisions go in `docs/decisions.md` (see
+Architecture decisions), never in a `docs/adr/` folder. Name domain concepts with the glossary's terms in issue titles,
+proposals and test names. When output contradicts an ADR, say so: "Contradicts ADR-00NN (...), but worth reopening
+because ...".
