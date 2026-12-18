@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-Significant technical and architectural decisions for the ERP AI Operations Agent. Each record says what was decided,
+Significant technical and architectural decisions for Ledgerly. Each record says what was decided,
 why, what it was chosen over, and what it costs. Records are numbered in order and never renumbered. A decision that
 changes is amended in place, or superseded by a new record that links back to it.
 
