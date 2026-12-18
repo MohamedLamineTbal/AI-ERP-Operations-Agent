@@ -1,5 +1,5 @@
 [project]
-name = "erp-operations-agent"
+name = "ledgerly"
 version = "0.1.0"
 description = "Natural-language ERP assistant over PostgreSQL with human-approved actions."
 requires-python = ">=3.12"

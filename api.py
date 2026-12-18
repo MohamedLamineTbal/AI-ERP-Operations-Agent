@@ -1,4 +1,4 @@
-"""HTTP API and web frontend for the ERP operations agent."""
+"""HTTP API and web frontend for Ledgerly."""
 
 from __future__ import annotations
 
@@ -249,7 +249,7 @@ def create_app(
     """
     check_app_login()
 
-    app = FastAPI(title="ERP Operations Agent")
+    app = FastAPI(title="Ledgerly")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
     api = APIRouter(prefix="/api")
     compiled = {"graph": graph}

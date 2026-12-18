@@ -1,6 +1,6 @@
-# ERP AI Operations Agent
+# Ledgerly
 
-This ERP AI Operations Agent makes ERP systems easier to use by allowing employees to query business data and perform routine operations using natural language instead of SQL or complex interfaces. It safely handles data retrieval with read-only SQL, executes controlled business actions through validated tools, and requires human approval before any database change.
+Ledgerly is an AI operations agent that makes ERP systems easier to use by allowing employees to query business data and perform routine operations using natural language instead of SQL or complex interfaces. It safely handles data retrieval with read-only SQL, executes controlled business actions through validated tools, and requires human approval before any database change.
 
 
 
